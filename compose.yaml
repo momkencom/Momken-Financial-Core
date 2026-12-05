@@ -1,0 +1,51 @@
+name: mfc
+
+services:
+  postgres:
+    image: postgres:18.1
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mfc
+      POSTGRES_USER: mfc_app
+      POSTGRES_PASSWORD: ${MFC_DB_PASSWORD:?Set MFC_DB_PASSWORD in the local .env file}
+    volumes:
+      - mfc-postgres-data:/var/lib/postgresql
+    networks:
+      - mfc-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mfc_app -d mfc"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    build:
+      context: ./apps/api/Mfc.Api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - mfc-internal
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  mfc-internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  mfc-postgres-data:
