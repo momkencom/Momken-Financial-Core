@@ -35,3 +35,7 @@ A customer installation has its own PostgreSQL deployment. Within it, company/en
 ## Deployment
 
 Docker Compose is the baseline deployment. Development, staging, and production are separate environments with separate credentials, databases, keys, and data. Kubernetes may be an optional future deployment profile, not a first-release dependency.
+
+## Data ownership boundary
+
+Each customer installation is a separately deployed MFC instance with its own PostgreSQL database. Within an installation, a company is the mandatory data-access boundary; legal entities and branches are children of that company. `InstallationScope` is required by `MfcDbContext`, and EF Core global filters scope company-owned records to both the active installation and company. Composite primary/foreign keys preserve the same ownership boundary in the relational model. Database-level row security is a separate defense-in-depth requirement and is not yet certified by this foundation slice.
