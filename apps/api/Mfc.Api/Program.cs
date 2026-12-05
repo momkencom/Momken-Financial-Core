@@ -1,6 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
+using Mfc.Api.Data;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddProblemDetails();
+builder.Services.AddMfcDataAccess(builder.Configuration);
 
 var app = builder.Build();
 app.UseExceptionHandler();

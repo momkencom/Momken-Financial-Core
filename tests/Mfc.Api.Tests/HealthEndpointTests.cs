@@ -8,6 +8,11 @@ public sealed class HealthEndpointTests : IClassFixture<WebApplicationFactory<Pr
 {
     private readonly HttpClient _client;
 
+    static HealthEndpointTests()
+    {
+        Environment.SetEnvironmentVariable("MFC_DB_CONNECTION", "Host=localhost;Database=mfc;Username=mfc_app;Password=unused");
+    }
+
     public HealthEndpointTests(WebApplicationFactory<Program> factory)
     {
         _client = factory.CreateClient();
