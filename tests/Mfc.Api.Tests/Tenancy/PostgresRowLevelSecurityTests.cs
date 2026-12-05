@@ -136,6 +136,60 @@ public sealed class PostgresRowLevelSecurityTests
         }
     }
 
+    [Fact]
+    public async Task Identity_records_are_installation_scoped_and_memberships_support_company_selection()
+    {
+        var installationA = Guid.NewGuid();
+        var installationB = Guid.NewGuid();
+        var companyA = Guid.NewGuid();
+        var companyB = Guid.NewGuid();
+        var userA = Guid.NewGuid();
+        var userB = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<MfcDbContext>().UseNpgsql(ConnectionString).Options;
+
+        await using (var seed = new MfcDbContext(options, InstallationScope.Create(installationA, companyA)))
+        {
+            await seed.Database.EnsureDeletedAsync();
+            await seed.Database.MigrateAsync();
+            seed.Installations.AddRange(
+                new Installation { Id = installationA, Name = "Identity installation A" },
+                new Installation { Id = installationB, Name = "Identity installation B" });
+            seed.Companies.AddRange(
+                new Company { InstallationId = installationA, Id = companyA, Name = "A" },
+                new Company { InstallationId = installationA, Id = companyB, Name = "B" });
+            seed.UserAccounts.AddRange(
+                new UserAccount { InstallationId = installationA, Id = userA, UserName = "admin", NormalizedUserName = "ADMIN", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow },
+                new UserAccount { InstallationId = installationB, Id = userB, UserName = "admin", NormalizedUserName = "ADMIN", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+            seed.PasswordCredentials.Add(new PasswordCredential { InstallationId = installationA, UserId = userA, PasswordHash = "test-hash-not-a-password", ChangedAt = DateTimeOffset.UtcNow });
+            seed.CompanyMemberships.AddRange(
+                new CompanyMembership { InstallationId = installationA, CompanyId = companyA, UserId = userA, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
+                new CompanyMembership { InstallationId = installationA, CompanyId = companyB, UserId = userA, IsActive = true, CreatedAt = DateTimeOffset.UtcNow });
+            seed.UserSessions.Add(new UserSession { InstallationId = installationA, Id = Guid.NewGuid(), UserId = userA, RefreshTokenHash = new string('a', 64), CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1) });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using (var policies = new NpgsqlCommand("SELECT count(*) FROM pg_class WHERE relname IN ('user_accounts','password_credentials','company_memberships','user_sessions') AND relrowsecurity AND relforcerowsecurity", connection))
+            Assert.Equal(4L, (long)(await policies.ExecuteScalarAsync())!);
+        await using (var role = new NpgsqlCommand("SET ROLE mfc_runtime", connection)) await role.ExecuteNonQueryAsync();
+        await using var db = new MfcDbContext(options, InstallationScope.Create(installationA, companyA));
+        db.Database.SetDbConnection(connection);
+        await using var tx = await db.BeginScopedTransactionAsync();
+
+        Assert.Equal("admin", Assert.Single(await db.UserAccounts.IgnoreQueryFilters().ToListAsync()).UserName);
+        Assert.Equal("test-hash-not-a-password", Assert.Single(await db.PasswordCredentials.IgnoreQueryFilters().ToListAsync()).PasswordHash);
+        Assert.Equal(2, await db.CompanyMemberships.IgnoreQueryFilters().CountAsync());
+        Assert.Single(await db.UserSessions.IgnoreQueryFilters().ToListAsync());
+
+        var forbidden = new UserAccount { InstallationId = installationB, Id = Guid.NewGuid(), UserName = "intruder", NormalizedUserName = "INTRUDER", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        db.UserAccounts.Add(forbidden);
+        var denied = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.IsType<PostgresException>(denied.InnerException);
+        Assert.Equal("42501", ((PostgresException)denied.InnerException!).SqlState);
+        await tx.RollbackAsync();
+    }
+
     private static async Task SetRuntimeRoleAsync(MfcDbContext db)
     {
         await db.Database.OpenConnectionAsync();

@@ -13,6 +13,10 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<LegalEntity> LegalEntities => Set<LegalEntity>();
     public DbSet<Branch> Branches => Set<Branch>();
+    public DbSet<UserAccount> UserAccounts => Set<UserAccount>();
+    public DbSet<PasswordCredential> PasswordCredentials => Set<PasswordCredential>();
+    public DbSet<CompanyMembership> CompanyMemberships => Set<CompanyMembership>();
+    public DbSet<UserSession> UserSessions => Set<UserSession>();
 
     public async Task<IDbContextTransaction> BeginScopedTransactionAsync(CancellationToken cancellationToken = default)
     {
@@ -67,6 +71,51 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
             entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
             entity.HasOne<Company>().WithMany().HasForeignKey(x => new { x.InstallationId, x.CompanyId }).OnDelete(DeleteBehavior.Restrict);
             entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId && x.CompanyId == CurrentCompanyId);
+        });
+
+        modelBuilder.Entity<UserAccount>(entity =>
+        {
+            entity.ToTable("user_accounts");
+            entity.HasKey(x => new { x.InstallationId, x.Id });
+            entity.Property(x => x.UserName).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.NormalizedUserName).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.Email).HasMaxLength(320);
+            entity.Property(x => x.NormalizedEmail).HasMaxLength(320);
+            entity.HasIndex(x => new { x.InstallationId, x.NormalizedUserName }).IsUnique();
+            entity.HasIndex(x => new { x.InstallationId, x.NormalizedEmail }).IsUnique();
+            entity.HasOne<Installation>().WithMany().HasForeignKey(x => x.InstallationId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
+        });
+
+        modelBuilder.Entity<PasswordCredential>(entity =>
+        {
+            entity.ToTable("password_credentials");
+            entity.HasKey(x => new { x.InstallationId, x.UserId });
+            entity.Property(x => x.PasswordHash).HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.ConcurrencyStamp).HasMaxLength(64).IsRequired().IsConcurrencyToken();
+            entity.HasOne<UserAccount>().WithOne().HasForeignKey<PasswordCredential>(x => new { x.InstallationId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
+        });
+
+        modelBuilder.Entity<CompanyMembership>(entity =>
+        {
+            entity.ToTable("company_memberships");
+            entity.HasKey(x => new { x.InstallationId, x.CompanyId, x.UserId });
+            entity.HasOne<UserAccount>().WithMany().HasForeignKey(x => new { x.InstallationId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Company>().WithMany().HasForeignKey(x => new { x.InstallationId, x.CompanyId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
+        });
+
+        modelBuilder.Entity<UserSession>(entity =>
+        {
+            entity.ToTable("user_sessions");
+            entity.HasKey(x => new { x.InstallationId, x.Id });
+            entity.Property(x => x.RefreshTokenHash).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.DeviceName).HasMaxLength(200);
+            entity.HasOne<UserAccount>().WithMany().HasForeignKey(x => new { x.InstallationId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.InstallationId, x.RefreshTokenHash }).IsUnique();
+            entity.HasIndex(x => new { x.InstallationId, x.UserId, x.ExpiresAt });
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
         });
     }
 }

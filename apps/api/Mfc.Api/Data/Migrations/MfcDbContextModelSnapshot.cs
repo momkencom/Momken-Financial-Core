@@ -61,6 +61,30 @@ namespace Mfc.Api.Data.Migrations
                     b.ToTable("companies", (string)null);
                 });
 
+            modelBuilder.Entity("Mfc.Api.Data.CompanyMembership", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("InstallationId", "CompanyId", "UserId");
+
+                    b.HasIndex("InstallationId", "UserId");
+
+                    b.ToTable("company_memberships", (string)null);
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.Installation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -101,6 +125,130 @@ namespace Mfc.Api.Data.Migrations
                     b.ToTable("legal_entities", (string)null);
                 });
 
+            modelBuilder.Entity("Mfc.Api.Data.PasswordCredential", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConcurrencyStamp")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.HasKey("InstallationId", "UserId");
+
+                    b.ToTable("password_credentials", (string)null);
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.UserAccount", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<bool>("EmailConfirmed")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("FailedAccessCount")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("IsDisabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("LockoutEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("NormalizedEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<string>("NormalizedUserName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("InstallationId", "Id");
+
+                    b.HasIndex("InstallationId", "NormalizedEmail")
+                        .IsUnique();
+
+                    b.HasIndex("InstallationId", "NormalizedUserName")
+                        .IsUnique();
+
+                    b.ToTable("user_accounts", (string)null);
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.UserSession", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RefreshTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("InstallationId", "Id");
+
+                    b.HasIndex("InstallationId", "RefreshTokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("InstallationId", "UserId", "ExpiresAt");
+
+                    b.ToTable("user_sessions", (string)null);
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.Branch", b =>
                 {
                     b.HasOne("Mfc.Api.Data.Company", null)
@@ -119,12 +267,54 @@ namespace Mfc.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Mfc.Api.Data.CompanyMembership", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.Company", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Mfc.Api.Data.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.LegalEntity", b =>
                 {
                     b.HasOne("Mfc.Api.Data.Company", null)
                         .WithMany()
                         .HasForeignKey("InstallationId", "CompanyId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.PasswordCredential", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.UserAccount", null)
+                        .WithOne()
+                        .HasForeignKey("Mfc.Api.Data.PasswordCredential", "InstallationId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.UserAccount", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.Installation", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.UserSession", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 #pragma warning restore 612, 618
