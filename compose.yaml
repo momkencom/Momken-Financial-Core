@@ -6,14 +6,16 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: mfc
-      POSTGRES_USER: mfc_app
-      POSTGRES_PASSWORD: ${MFC_DB_PASSWORD:?Set MFC_DB_PASSWORD in the local .env file}
+      POSTGRES_USER: mfc_admin
+      POSTGRES_PASSWORD: ${MFC_DB_ADMIN_PASSWORD:?Set MFC_DB_ADMIN_PASSWORD in the local .env file}
+      MFC_DB_PASSWORD: ${MFC_DB_PASSWORD:?Set MFC_DB_PASSWORD in the local .env file}
     volumes:
       - mfc-postgres-data:/var/lib/postgresql
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
     networks:
       - mfc-internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mfc_app -d mfc"]
+      test: ["CMD-SHELL", "pg_isready -U mfc_admin -d mfc"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -29,6 +31,8 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_HTTP_PORTS: 8080
+      MFC_DB_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_app;Password=${MFC_DB_PASSWORD};Options=-c role=mfc_runtime"
+      MFC_MIGRATION_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_admin;Password=${MFC_DB_ADMIN_PASSWORD}"
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:

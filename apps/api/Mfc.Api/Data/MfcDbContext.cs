@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Mfc.Api.Tenancy;
 
 namespace Mfc.Api.Data;
@@ -12,6 +13,25 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<LegalEntity> LegalEntities => Set<LegalEntity>();
     public DbSet<Branch> Branches => Set<Branch>();
+
+    public async Task<IDbContextTransaction> BeginScopedTransactionAsync(CancellationToken cancellationToken = default)
+    {
+        var transaction = await Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT set_config('mfc.installation_id', {CurrentInstallationId.ToString()}, true)", cancellationToken);
+            await Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT set_config('mfc.company_id', {CurrentCompanyId.ToString()}, true)", cancellationToken);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

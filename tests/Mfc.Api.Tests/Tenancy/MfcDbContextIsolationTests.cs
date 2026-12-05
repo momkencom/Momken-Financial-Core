@@ -4,6 +4,7 @@ using Mfc.Api.Tenancy;
 
 namespace Mfc.Api.Tests.Tenancy;
 
+[Collection("PostgresDatabase")]
 public sealed class MfcDbContextIsolationTests
 {
     private static string ConnectionString => Environment.GetEnvironmentVariable("MFC_TEST_DB")
