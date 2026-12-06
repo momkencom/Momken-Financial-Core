@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { PrismaService } from '../database/prisma.service';
+import { DatabaseService } from '../database/database.service';
 
 export interface BootstrapInput {
   installationName: string; companyCode: string; companyName: string;
@@ -22,35 +22,48 @@ const PERMISSIONS = [
 
 @Injectable()
 export class BootstrapService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly database: DatabaseService) {}
 
   async provision(token: string, input: BootstrapInput): Promise<{ installationId: string; companyId: string; administratorUserId: string }> {
     this.assertToken(token);
     this.validate(input);
     const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
     const passwordHash = this.hashPassword(input.password);
-    return this.prisma.$transaction(async (tx) => {
-      // Serialize first-install attempts even when two CLI processes start together.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('momken-financial-core-bootstrap'))`;
-      const existing = await tx.installation.findFirst({ select: { id: true } });
+    const tables = this.database.schema as any;
+    const run = async (tx: any) => {
+      // Serializable isolation plus the unique installation key protects concurrent first-run attempts.
+      if (this.database.dialect === 'postgresql') {
+        const { sql } = await import('drizzle-orm');
+        await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`);
+      }
+      const [existing] = await tx.select({ id: tables.installations.id }).from(tables.installations).limit(1);
       if (existing) throw new ConflictException('This database has already been initialized.');
 
-      const installation = await tx.installation.create({ data: { name: input.installationName.trim() } });
-      const company = await tx.company.create({ data: { installationId: installation.id, code: input.companyCode.trim().toUpperCase(), name: input.companyName.trim() } });
-      await tx.legalEntity.create({ data: { installationId: installation.id, companyId: company.id, code: input.legalEntityCode.trim().toUpperCase(), name: input.legalEntityName.trim() } });
-      await tx.branch.create({ data: { installationId: installation.id, companyId: company.id, code: input.branchCode.trim().toUpperCase(), name: input.branchName.trim() } });
-      const user = await tx.user.create({ data: { installationId: installation.id, username: input.username.trim(), normalizedUsername: input.username.trim().toUpperCase(), passwordHash } });
-      const membership = await tx.membership.create({ data: { installationId: installation.id, companyId: company.id, userId: user.id } });
+      const [installation] = await tx.insert(tables.installations).values({ name: input.installationName.trim() }).returning({ id: tables.installations.id });
+      const [company] = await tx.insert(tables.companies).values({ installationId: installation.id, code: input.companyCode.trim().toUpperCase(), name: input.companyName.trim() }).returning({ id: tables.companies.id });
+      await tx.insert(tables.legalEntities).values({ installationId: installation.id, companyId: company.id, code: input.legalEntityCode.trim().toUpperCase(), name: input.legalEntityName.trim() });
+      await tx.insert(tables.branches).values({ installationId: installation.id, companyId: company.id, code: input.branchCode.trim().toUpperCase(), name: input.branchName.trim() });
+      const [user] = await tx.insert(tables.users).values({ installationId: installation.id, username: input.username.trim(), normalizedUsername: input.username.trim().toUpperCase(), passwordHash }).returning({ id: tables.users.id });
+      const [membership] = await tx.insert(tables.memberships).values({ installationId: installation.id, companyId: company.id, userId: user.id }).returning({ id: tables.memberships.id });
 
       for (const [code, description, module] of PERMISSIONS) {
-        await tx.permission.upsert({ where: { code }, create: { code, description, module }, update: { description, module } });
+        await tx.insert(tables.permissions).values({ code, description, module }).onConflictDoUpdate({ target: tables.permissions.code, set: { description, module } });
       }
-      const role = await tx.role.create({ data: { installationId: installation.id, companyId: company.id, name: 'Administrator', isSystem: true } });
-      await tx.rolePermission.createMany({ data: PERMISSIONS.map(([permissionCode]) => ({ installationId: installation.id, companyId: company.id, roleId: role.id, permissionCode })) });
-      await tx.membershipRole.create({ data: { installationId: installation.id, companyId: company.id, membershipId: membership.id, roleId: role.id } });
-      await tx.bootstrapState.create({ data: { installationId: installation.id, tokenHash, consumedAt: new Date() } });
+      const [role] = await tx.insert(tables.roles).values({ installationId: installation.id, companyId: company.id, name: 'Administrator', isSystem: true }).returning({ id: tables.roles.id });
+      await tx.insert(tables.rolePermissions).values(PERMISSIONS.map(([permissionCode]) => ({ installationId: installation.id, companyId: company.id, roleId: role.id, permissionCode })));
+      await tx.insert(tables.membershipRoles).values({ installationId: installation.id, companyId: company.id, membershipId: membership.id, roleId: role.id });
+      await tx.insert(tables.bootstrapStates).values({ installationId: installation.id, tokenHash, consumedAt: new Date() });
       return { installationId: installation.id, companyId: company.id, administratorUserId: user.id };
-    }, { isolationLevel: 'Serializable', timeout: 30000 });
+    };
+    try {
+      return await this.database.db.transaction(run);
+    } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      // A concurrent bootstrap may win the unique/serialization race; never expose partial state.
+      const [existing] = await this.database.db.select({ id: tables.installations.id }).from(tables.installations).limit(1);
+      if (existing) throw new ConflictException('This database has already been initialized.');
+      throw error;
+    }
   }
 
   private assertToken(token: string): void {

@@ -15,6 +15,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private sqlite?: Client;
   private pool?: Pool;
   readonly db: any;
+  readonly schema: typeof sqliteSchema | typeof postgresSchema;
 
   constructor() {
     if (this.dialect === 'sqlite') {
@@ -22,11 +23,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const file = configured === ':memory:' ? configured : resolve(configured);
       if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
       this.sqlite = createClient({ url: file === ':memory:' ? 'file::memory:' : `file:${file}` });
+      this.schema = sqliteSchema;
       this.db = drizzleSqlite(this.sqlite, { schema: sqliteSchema });
     } else {
       const connectionString = process.env.DATABASE_URL;
       if (!connectionString) throw new Error('DATABASE_URL is required in production.');
       this.pool = new Pool({ connectionString, max: Number(process.env.MFC_DB_POOL_SIZE ?? 10), ssl: process.env.MFC_DB_SSL === 'true' ? { rejectUnauthorized: true } : undefined });
+      this.schema = postgresSchema;
       this.db = drizzlePostgres(this.pool, { schema: postgresSchema });
     }
   }
