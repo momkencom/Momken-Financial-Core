@@ -69,11 +69,17 @@ model User {
   isActive          Boolean      @default(true) @map("is_active")
   failedLoginCount  Int          @default(0) @map("failed_login_count")
   sessionVersion    Int          @default(0) @map("session_version")
+  mfaEnabled        Boolean      @default(false) @map("mfa_enabled")
+  mfaSecretEncrypted String?     @map("mfa_secret_encrypted") @db.VarChar(512)
+  mfaPendingSecretEncrypted String? @map("mfa_pending_secret_encrypted") @db.VarChar(512)
+  mfaPendingExpiresAt DateTime?  @map("mfa_pending_expires_at") @db.Timestamptz(6)
+  mfaLastTotpStep   BigInt?      @map("mfa_last_totp_step")
   lockedUntil       DateTime?    @map("locked_until") @db.Timestamptz(6)
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   installation      Installation @relation(fields: [installationId], references: [id], onDelete: Restrict)
   memberships       Membership[]
   sessions          Session[]
+  mfaRecoveryCodes  MfaRecoveryCode[]
   @@unique([installationId, id])
   @@unique([installationId, normalizedUsername])
   @@map("users")
@@ -176,6 +182,19 @@ model BootstrapState {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
   @@map("bootstrap_states")
+}
+
+model MfaRecoveryCode {
+  id             String    @id @default(uuid()) @db.Uuid
+  installationId String    @map("installation_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  codeHash       String    @map("code_hash") @db.VarChar(64)
+  usedAt         DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user           User      @relation(fields: [installationId, userId], references: [installationId, id], onDelete: Cascade)
+  @@unique([installationId, userId, codeHash])
+  @@index([installationId, userId, usedAt])
+  @@map("mfa_recovery_codes")
 }
 
 model AccountToken {

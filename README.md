@@ -54,3 +54,4 @@ Never commit secrets, customer data, signing private keys, database dumps, or pr
 
 - [Account lifecycle, invitations, password reset and audit events](docs/security/account-lifecycle.md)
 - [Authentication, session management and security hardening](docs/security/authentication.md)
+- [Multi-factor authentication (TOTP)](docs/security/mfa.md)

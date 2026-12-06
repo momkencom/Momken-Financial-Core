@@ -1,5 +1,6 @@
 import { ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { assertTotpEncryptionKey, decryptTotpSecret, encryptTotpSecret, generateTotpSecret, verifyTotp } from './totp';
 import { promisify } from 'node:util';
 import { PrismaService } from '../database/prisma.service';
 
@@ -12,7 +13,7 @@ const CSRF_COOKIE_NAME = '__Host-MFC.CSRF';
 const DUMMY_SALT = Buffer.from('mfc-auth-dummy-salt-2026');
 const DUMMY_HASH = Buffer.from('6a'.repeat(64), 'hex');
 
-export interface LoginInput { installationId: string; companyId: string; username: string; password: string }
+export interface LoginInput { installationId: string; companyId: string; username: string; password: string; totpCode?: string; recoveryCode?: string }
 export interface AuthenticatedSession { installationId: string; companyId: string; userId: string; username: string; sessionId: string }
 interface CookiePayload { v: 1; i: string; c: string; u: string; t: string }
 
@@ -26,7 +27,7 @@ export class AuthService {
     await this.consumeIpAttempt({ installationId: input.installationId, companyId: input.companyId }, clientIp);
     const username = input.username.trim();
     if (!username || username.length > 120 || input.password.length > 256) throw new UnauthorizedException('Invalid credentials.');
-    return this.prisma.withTenantScope({ installationId: input.installationId, companyId: input.companyId }, async (tx: any) => {
+    const result = await this.prisma.withTenantScope({ installationId: input.installationId, companyId: input.companyId }, async (tx: any) => {
       const user = await tx.user.findUnique({
         where: { installationId_normalizedUsername: { installationId: input.installationId, normalizedUsername: username.toUpperCase() } },
         include: { memberships: { where: { companyId: input.companyId, isActive: true }, select: { id: true } } },
@@ -36,19 +37,24 @@ export class AuthService {
       if (!user || !user.isActive || !user.memberships.length || (user.lockedUntil && user.lockedUntil > now) || !validPassword) {
         if (user && user.isActive && user.memberships.length > 0 && (!user.lockedUntil || user.lockedUntil <= now) && !validPassword) {
           const updatedUser = await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
-          if (updatedUser.failedLoginCount >= LOCKOUT_THRESHOLD) {
-            await tx.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(now.getTime() + LOCKOUT_MS) } });
-          }
+          if (updatedUser.failedLoginCount >= LOCKOUT_THRESHOLD) await tx.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(now.getTime() + LOCKOUT_MS) } });
         }
-        throw new UnauthorizedException('Invalid credentials.');
+        return { authenticated: false as const };
+      }
+      if (user.mfaEnabled && !(await this.verifyLoginMfa(tx, user, input, now))) {
+        const updated = await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
+        if (updated.failedLoginCount >= LOCKOUT_THRESHOLD) await tx.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(now.getTime() + LOCKOUT_MS) } });
+        return { authenticated: false as const };
       }
       await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
       const rawToken = randomBytes(32).toString('base64url');
       const expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
-      const session = await tx.session.create({ data: { installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt } });
+      await tx.session.create({ data: { installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt } });
       const payload: CookiePayload = { v: 1, i: input.installationId, c: input.companyId, u: user.id, t: rawToken };
-      return { cookieValue: this.signPayload(payload), user: { id: user.id, username: user.username }, expiresAt };
+      return { authenticated: true as const, cookieValue: this.signPayload(payload), user: { id: user.id, username: user.username }, expiresAt };
     });
+    if (!result.authenticated) throw new UnauthorizedException('Invalid credentials.');
+    return { cookieValue: result.cookieValue, user: result.user, expiresAt: result.expiresAt };
   }
 
   async authenticate(cookieValue: string | undefined): Promise<AuthenticatedSession> {
@@ -90,6 +96,98 @@ export class AuthService {
       await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.sessions.others_revoked', metadata: { revokedCount: result.count } } });
       return { revokedCount: result.count };
     });
+  }
+
+  async getMfaStatus(actor: AuthenticatedSession): Promise<{ enabled: boolean; remainingRecoveryCodes: number }> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { mfaEnabled: true } });
+      if (!user) throw new UnauthorizedException();
+      const remainingRecoveryCodes = user.mfaEnabled ? await tx.mfaRecoveryCode.count({ where: { installationId: actor.installationId, userId: actor.userId, usedAt: null } }) : 0;
+      return { enabled: user.mfaEnabled, remainingRecoveryCodes };
+    });
+  }
+
+  async disableMfa(actor: AuthenticatedSession, password: string, credentials: { totpCode?: string; recoveryCode?: string }): Promise<{ disabled: true }> {
+    await this.prisma.withTenantScope(actor, async (tx: any) => {
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { passwordHash: true, mfaEnabled: true, mfaSecretEncrypted: true, mfaLastTotpStep: true } });
+      if (!user?.mfaEnabled || !user.mfaSecretEncrypted || !(await this.verifyPassword(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials.');
+      if (Boolean(credentials.totpCode) === Boolean(credentials.recoveryCode)) throw new UnauthorizedException('Provide exactly one MFA verification or recovery code.');
+      if (credentials.recoveryCode) {
+        const consumed = await tx.mfaRecoveryCode.updateMany({ where: { installationId: actor.installationId, userId: actor.userId, codeHash: this.hashRecoveryCode(credentials.recoveryCode), usedAt: null }, data: { usedAt: new Date() } });
+        if (consumed.count !== 1) throw new UnauthorizedException('Invalid or already-used recovery code.');
+      } else {
+        const secret = decryptTotpSecret(user.mfaSecretEncrypted, this.mfaEncryptionKey);
+        const step = verifyTotp(secret, credentials.totpCode ?? '');
+        if (step === null) throw new UnauthorizedException('Invalid MFA verification code.');
+        const accepted = await tx.user.updateMany({ where: { id: actor.userId, mfaEnabled: true, OR: [{ mfaLastTotpStep: null }, { mfaLastTotpStep: { lt: BigInt(step) } }] }, data: { mfaLastTotpStep: BigInt(step) } });
+        if (accepted.count !== 1) throw new UnauthorizedException('Invalid or already-used MFA verification code.');
+      }
+      await tx.user.update({ where: { id: actor.userId }, data: { mfaEnabled: false, mfaSecretEncrypted: null, mfaPendingSecretEncrypted: null, mfaPendingExpiresAt: null, mfaLastTotpStep: null, sessionVersion: { increment: 1 } } });
+      await tx.mfaRecoveryCode.updateMany({ where: { installationId: actor.installationId, userId: actor.userId, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.mfa.disabled', metadata: {} } });
+    });
+    return { disabled: true };
+  }
+
+  async startMfaEnrollment(actor: AuthenticatedSession, password: string): Promise<{ secret: string; provisioningUri: string; expiresAt: Date }> {
+    const secret = generateTotpSecret();
+    const encrypted = encryptTotpSecret(secret, this.mfaEncryptionKey);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    await this.prisma.withTenantScope(actor, async (tx: any) => {
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { mfaEnabled: true, passwordHash: true } });
+      if (!user || user.mfaEnabled) throw new ForbiddenException('MFA is already enabled or the account is unavailable.');
+      if (!(await this.verifyPassword(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials.');
+      await tx.user.update({ where: { id: actor.userId }, data: { mfaPendingSecretEncrypted: encrypted, mfaPendingExpiresAt: expiresAt } });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.mfa.enrollment_started', metadata: {} } });
+    });
+    const label = encodeURIComponent(`Momken Financial Core:${actor.username}`);
+    const issuer = encodeURIComponent('Momken Financial Core');
+    const provisioningUri = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+    return { secret, provisioningUri, expiresAt };
+  }
+
+  async confirmMfaEnrollment(actor: AuthenticatedSession, code: string): Promise<{ enabled: true; recoveryCodes: string[] }> {
+    const outcome = await this.prisma.withTenantScope(actor, async (tx: any) => {
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { mfaEnabled: true, mfaPendingSecretEncrypted: true, mfaPendingExpiresAt: true } });
+      if (!user || user.mfaEnabled || !user.mfaPendingSecretEncrypted || !user.mfaPendingExpiresAt || user.mfaPendingExpiresAt <= new Date()) throw new ForbiddenException('MFA enrollment is missing or expired. Start enrollment again.');
+      const secret = decryptTotpSecret(user.mfaPendingSecretEncrypted, this.mfaEncryptionKey);
+      const step = verifyTotp(secret, code);
+      if (step === null) throw new UnauthorizedException('Invalid MFA verification code.');
+      const changed = await tx.user.updateMany({ where: { id: actor.userId, mfaEnabled: false, mfaPendingSecretEncrypted: user.mfaPendingSecretEncrypted, mfaPendingExpiresAt: { gt: new Date() } }, data: { mfaEnabled: true, mfaSecretEncrypted: user.mfaPendingSecretEncrypted, mfaPendingSecretEncrypted: null, mfaPendingExpiresAt: null, mfaLastTotpStep: BigInt(step), sessionVersion: { increment: 1 } } });
+      if (changed.count !== 1) throw new ForbiddenException('MFA enrollment expired or was already completed.');
+      const recoveryCodes = Array.from({ length: 10 }, () => randomBytes(16).toString('hex').match(/.{1,8}/g)!.join('-'));
+      await tx.mfaRecoveryCode.createMany({ data: recoveryCodes.map((recoveryCode) => ({ installationId: actor.installationId, userId: actor.userId, codeHash: this.hashRecoveryCode(recoveryCode) })) });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.mfa.enabled', metadata: { recoveryCodeCount: recoveryCodes.length } } });
+      return recoveryCodes;
+    });
+    return { enabled: true, recoveryCodes: outcome };
+  }
+
+  private get mfaEncryptionKey(): string {
+    const key = process.env.MFC_MFA_ENCRYPTION_KEY ?? '';
+    assertTotpEncryptionKey(key);
+    return key;
+  }
+
+  private hashRecoveryCode(code: string): string {
+    const normalized = code.replace(/-/g, '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(normalized)) return this.hash(`invalid:${code}`);
+    return this.hash(normalized);
+  }
+
+  private async verifyLoginMfa(tx: any, user: any, input: LoginInput, now: Date): Promise<boolean> {
+    if (!user.mfaSecretEncrypted || Boolean(input.totpCode) === Boolean(input.recoveryCode)) return false;
+    if (input.recoveryCode) {
+      const result = await tx.mfaRecoveryCode.updateMany({ where: { installationId: input.installationId, userId: user.id, codeHash: this.hashRecoveryCode(input.recoveryCode), usedAt: null }, data: { usedAt: now } });
+      return result.count === 1;
+    }
+    const encryptionKey = this.mfaEncryptionKey;
+    let secret: string;
+    try { secret = decryptTotpSecret(user.mfaSecretEncrypted, encryptionKey); } catch { return false; }
+    const step = verifyTotp(secret, input.totpCode ?? '', now.getTime());
+    if (step === null) return false;
+    const result = await tx.user.updateMany({ where: { id: user.id, mfaEnabled: true, OR: [{ mfaLastTotpStep: null }, { mfaLastTotpStep: { lt: BigInt(step) } }] }, data: { mfaLastTotpStep: BigInt(step) } });
+    return result.count === 1;
   }
 
   assertCsrf(cookieToken: string | undefined, headerToken: string | undefined): void {

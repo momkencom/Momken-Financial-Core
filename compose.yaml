@@ -49,6 +49,7 @@ services:
       PORT: 8080
       DATABASE_URL: "postgresql://mfc_app:${MFC_DB_PASSWORD}@postgres:5432/mfc?schema=public&options=-c%20role%3Dmfc_runtime"
       MFC_COOKIE_SIGNING_SECRET: ${MFC_COOKIE_SIGNING_SECRET:?Set MFC_COOKIE_SIGNING_SECRET in the local .env file}
+      MFC_MFA_ENCRYPTION_KEY: ${MFC_MFA_ENCRYPTION_KEY:?Set MFC_MFA_ENCRYPTION_KEY in the local .env file}
       MFC_TRUSTED_PROXY_CIDRS: ${MFC_TRUSTED_PROXY_CIDRS:-}
     ports:
       - "127.0.0.1:8081:8080"
