@@ -43,3 +43,7 @@ npm run start:dev
 The API listens on port 8080 and exposes `/api/health/live` and `/api/health/ready`. Set `DATABASE_URL` for readiness checks. Database migrations are applied explicitly using `npm run prisma:migrate:deploy` with an appropriately privileged migration connection; the API runtime must use the restricted `mfc_app` login with `mfc_runtime` role.
 
 Never commit secrets, customer data, signing private keys, database dumps, or production configuration.
+
+## Security operations
+
+- [Secure first-install provisioning](docs/security/initial-provisioning.md)

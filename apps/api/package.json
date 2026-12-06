@@ -11,7 +11,8 @@
     "test": "jest --runInBand",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
-    "prisma:migrate:deploy": "prisma migrate deploy"
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "bootstrap:provision": "tsx src/bootstrap/bootstrap.cli.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",
