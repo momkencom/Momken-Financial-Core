@@ -24,6 +24,7 @@ model Company {
   code           String       @db.VarChar(40)
   name           String       @db.VarChar(200)
   isActive       Boolean      @default(true) @map("is_active")
+  mfaRequired    Boolean      @default(false) @map("mfa_required")
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   installation   Installation @relation(fields: [installationId], references: [id], onDelete: Restrict)
   legalEntities  LegalEntity[]
@@ -137,6 +138,7 @@ model Role {
   companyId      String           @map("company_id") @db.Uuid
   name           String           @db.VarChar(120)
   isSystem       Boolean          @default(false) @map("is_system")
+  mfaRequired    Boolean          @default(false) @map("mfa_required")
   company        Company          @relation(fields: [installationId, companyId], references: [installationId, id], onDelete: Restrict)
   permissions    RolePermission[]
   memberships    MembershipRole[]

@@ -8,6 +8,7 @@ class AccountTokenDto { @IsString() @MinLength(80) @MaxLength(256) token!: strin
 
 class MfaEnrollmentDto { @IsString() @MinLength(12) @MaxLength(256) password!: string; }
 class MfaCodeDto { @IsString() @MinLength(6) @MaxLength(6) code!: string; }
+class MfaRecoveryRegenerateDto { @IsString() @MinLength(12) @MaxLength(256) password!: string; @IsOptional() @IsString() @MinLength(6) @MaxLength(6) totpCode?: string; @IsOptional() @IsString() @MinLength(32) @MaxLength(40) recoveryCode?: string; }
 class MfaDisableDto { @IsString() @MinLength(12) @MaxLength(256) password!: string; @IsOptional() @IsString() @MinLength(6) @MaxLength(6) totpCode?: string; @IsOptional() @IsString() @MinLength(32) @MaxLength(40) recoveryCode?: string; }
 
 class LoginDto {
@@ -81,6 +82,15 @@ export class AuthController {
   @Get('mfa/status')
   @UseGuards(AuthGuard)
   mfaStatus(@Req() request: any) { return this.auth.getMfaStatus(request.auth as AuthenticatedSession); }
+
+  @Post('mfa/recovery-codes/regenerate')
+  @UseGuards(AuthGuard)
+  async regenerateRecoveryCodes(@Req() request: any, @Body() body: MfaRecoveryRegenerateDto, @Headers('x-mfc-csrf') csrfHeader: string, @Res({ passthrough: true }) response: any) {
+    response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    response.setHeader('Pragma', 'no-cache');
+    this.auth.assertCsrf(readCookie(request.headers.cookie, this.auth.cookieNames().csrf), csrfHeader);
+    return this.auth.regenerateRecoveryCodes(request.auth as AuthenticatedSession, body.password, { totpCode: body.totpCode, recoveryCode: body.recoveryCode });
+  }
 
   @Post('mfa/disable')
   @UseGuards(AuthGuard)

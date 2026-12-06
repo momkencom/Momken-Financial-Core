@@ -27,6 +27,7 @@ The .NET backend has been retired and removed. The NestJS backend is the active 
 - [Foundation acceptance](docs/operations/foundation-acceptance.md)
 - [Secure first-install bootstrap](docs/operations/initial-bootstrap.md)
 - [Role-based access control](docs/security/rbac.md)
+- [MFA governance and recovery](docs/security/mfa-governance.md)
 - [Architecture decisions](docs/decisions/)
 
 ## Local development

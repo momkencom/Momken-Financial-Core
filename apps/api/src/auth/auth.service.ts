@@ -30,7 +30,7 @@ export class AuthService {
     const result = await this.prisma.withTenantScope({ installationId: input.installationId, companyId: input.companyId }, async (tx: any) => {
       const user = await tx.user.findUnique({
         where: { installationId_normalizedUsername: { installationId: input.installationId, normalizedUsername: username.toUpperCase() } },
-        include: { memberships: { where: { companyId: input.companyId, isActive: true }, select: { id: true } } },
+        include: { memberships: { where: { companyId: input.companyId, isActive: true }, select: { id: true, roleLinks: { select: { role: { select: { mfaRequired: true } } } } } } },
       });
       const [validPassword] = await Promise.all([this.verifyPassword(input.password, user?.passwordHash)]);
       const now = new Date();
@@ -41,6 +41,9 @@ export class AuthService {
         }
         return { authenticated: false as const };
       }
+      const company = await tx.company.findFirst({ where: { id: input.companyId, installationId: input.installationId }, select: { mfaRequired: true } });
+      const roleRequiresMfa = user.memberships.some((membership: any) => membership.roleLinks?.some((link: any) => link.role.mfaRequired));
+      if ((company?.mfaRequired || roleRequiresMfa) && !user.mfaEnabled) return { authenticated: false as const };
       if (user.mfaEnabled && !(await this.verifyLoginMfa(tx, user, input, now))) {
         const updated = await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
         if (updated.failedLoginCount >= LOCKOUT_THRESHOLD) await tx.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(now.getTime() + LOCKOUT_MS) } });
@@ -107,9 +110,37 @@ export class AuthService {
     });
   }
 
+  async regenerateRecoveryCodes(actor: AuthenticatedSession, password: string, credentials: { totpCode?: string; recoveryCode?: string }): Promise<{ recoveryCodes: string[] }> {
+    const recoveryCodes = await this.prisma.withTenantScope(actor, async (tx: any) => {
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { passwordHash: true, mfaEnabled: true, mfaSecretEncrypted: true, mfaLastTotpStep: true, memberships: { where: { companyId: actor.companyId, isActive: true }, select: { roleLinks: { select: { role: { select: { mfaRequired: true } } } } } } } });
+      if (!user?.mfaEnabled || !user.mfaSecretEncrypted || !(await this.verifyPassword(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials.');
+      if (Boolean(credentials.totpCode) === Boolean(credentials.recoveryCode)) throw new UnauthorizedException('Provide exactly one MFA verification or recovery code.');
+      const now = new Date();
+      if (credentials.recoveryCode) {
+        const consumed = await tx.mfaRecoveryCode.updateMany({ where: { installationId: actor.installationId, userId: actor.userId, codeHash: this.hashRecoveryCode(credentials.recoveryCode), usedAt: null }, data: { usedAt: now } });
+        if (consumed.count !== 1) throw new UnauthorizedException('Invalid or already-used recovery code.');
+      } else {
+        const secret = decryptTotpSecret(user.mfaSecretEncrypted, this.mfaEncryptionKey);
+        const step = verifyTotp(secret, credentials.totpCode ?? '');
+        if (step === null) throw new UnauthorizedException('Invalid MFA verification code.');
+        const accepted = await tx.user.updateMany({ where: { id: actor.userId, mfaEnabled: true, OR: [{ mfaLastTotpStep: null }, { mfaLastTotpStep: { lt: BigInt(step) } }] }, data: { mfaLastTotpStep: BigInt(step) } });
+        if (accepted.count !== 1) throw new UnauthorizedException('Invalid or already-used MFA verification code.');
+      }
+      await tx.mfaRecoveryCode.updateMany({ where: { installationId: actor.installationId, userId: actor.userId, usedAt: null }, data: { usedAt: now } });
+      const codes = Array.from({ length: 10 }, () => randomBytes(16).toString('hex').match(/.{1,8}/g)!.join('-'));
+      await tx.mfaRecoveryCode.createMany({ data: codes.map((code) => ({ installationId: actor.installationId, userId: actor.userId, codeHash: this.hashRecoveryCode(code) })) });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.mfa.recovery_codes_regenerated', metadata: { recoveryCodeCount: codes.length } } });
+      return codes;
+    });
+    return { recoveryCodes };
+  }
+
   async disableMfa(actor: AuthenticatedSession, password: string, credentials: { totpCode?: string; recoveryCode?: string }): Promise<{ disabled: true }> {
     await this.prisma.withTenantScope(actor, async (tx: any) => {
-      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { passwordHash: true, mfaEnabled: true, mfaSecretEncrypted: true, mfaLastTotpStep: true } });
+      const user = await tx.user.findUnique({ where: { id: actor.userId }, select: { passwordHash: true, mfaEnabled: true, mfaSecretEncrypted: true, mfaLastTotpStep: true, memberships: { where: { companyId: actor.companyId, isActive: true }, select: { roleLinks: { select: { role: { select: { mfaRequired: true } } } } } } } });
+      const companyPolicy = await tx.company.findFirst({ where: { id: actor.companyId, installationId: actor.installationId }, select: { mfaRequired: true } });
+      const rolePolicy = user?.memberships?.some((membership: any) => membership.roleLinks?.some((link: any) => link.role.mfaRequired));
+      if (companyPolicy?.mfaRequired || rolePolicy) throw new ForbiddenException('MFA cannot be disabled while a company or assigned role requires it.');
       if (!user?.mfaEnabled || !user.mfaSecretEncrypted || !(await this.verifyPassword(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials.');
       if (Boolean(credentials.totpCode) === Boolean(credentials.recoveryCode)) throw new UnauthorizedException('Provide exactly one MFA verification or recovery code.');
       if (credentials.recoveryCode) {

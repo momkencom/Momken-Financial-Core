@@ -18,8 +18,10 @@ export class AccountsService {
       await this.requirePermission(tx, actor, 'users.manage');
       const existing = await tx.user.findUnique({ where: { installationId_normalizedUsername: { installationId: actor.installationId, normalizedUsername: normalized } } });
       if (existing) throw new ConflictException('This username already exists in the installation.');
-      const roles = roleIds.length ? await tx.role.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId, id: { in: roleIds } }, select: { id: true, isSystem: true } }) : [];
-      if (roles.length !== roleIds.length || roles.some((role: any) => role.isSystem)) throw new ForbiddenException('Only existing non-system roles can be assigned during invitation.');
+      const company = await tx.company.findFirst({ where: { id: actor.companyId, installationId: actor.installationId }, select: { mfaRequired: true } });
+      if (company?.mfaRequired) throw new ConflictException('New members cannot be invited while company-wide MFA is mandatory; enroll the user before activating the policy.');
+      const roles = roleIds.length ? await tx.role.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId, id: { in: roleIds } }, select: { id: true, isSystem: true, mfaRequired: true } }) : [];
+      if (roles.length !== roleIds.length || roles.some((role: any) => role.isSystem || role.mfaRequired)) throw new ForbiddenException('Only existing non-system roles can be assigned during invitation.');
       const user = await tx.user.create({ data: { installationId: actor.installationId, username: username.trim(), normalizedUsername: normalized, passwordHash: null, isActive: false }, select: { id: true, username: true } });
       const membership = await tx.membership.create({ data: { installationId: actor.installationId, companyId: actor.companyId, userId: user.id, isActive: true }, select: { id: true } });
       if (roleIds.length) await tx.membershipRole.createMany({ data: roleIds.map((roleId) => ({ installationId: actor.installationId, companyId: actor.companyId, membershipId: membership.id, roleId })) });

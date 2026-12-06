@@ -23,6 +23,7 @@ describe('AuthService', () => {
       auditEvent: { create: jest.fn().mockResolvedValue({}) },
       $queryRaw: jest.fn().mockResolvedValue([{ attempts: 1 }]),
       $executeRaw: jest.fn().mockResolvedValue(0),
+      company: { findFirst: jest.fn().mockResolvedValue({ mfaRequired: false }) },
       membership: { findFirst: jest.fn().mockResolvedValue({ id: 'membership', isActive: true, user: { id: userId, username: 'admin', isActive: true } }) },
     };
     const prisma: any = { withTenantScope: jest.fn(async (_scope: any, fn: any) => fn(tx)) };
@@ -48,6 +49,22 @@ describe('AuthService', () => {
     const result = await service.login({ installationId, companyId, username: 'admin', password, totpCode: createTotpCode(secret, now) });
     expect(result.user.id).toBe(userId);
     expect(tx.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: userId, mfaEnabled: true }), data: expect.objectContaining({ mfaLastTotpStep: expect.any(BigInt) }) }));
+  });
+
+  it('blocks login when the company requires MFA but the user is not enrolled', async () => {
+    const { prisma, tx } = fakePrisma();
+    tx.company.findFirst.mockResolvedValue({ mfaRequired: true });
+    const service = new AuthService(prisma);
+    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(tx.session.create).not.toHaveBeenCalled();
+  });
+
+  it('blocks login when an assigned role requires MFA but the user is not enrolled', async () => {
+    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, mfaEnabled: false, memberships: [{ id: 'membership', roleLinks: [{ role: { mfaRequired: true } }] }] };
+    const { prisma, tx } = fakePrisma(user);
+    const service = new AuthService(prisma);
+    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(tx.session.create).not.toHaveBeenCalled();
   });
 
   it('rejects a replayed TOTP step and does not create a second session', async () => {
@@ -108,6 +125,8 @@ describe('AuthService', () => {
     expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalled();
   });
 
+  it('prevents disabling MFA while company-wide MFA is mandatory', async () => { const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), mfaLastTotpStep: null, memberships: [] }; const { prisma, tx } = fakePrisma(user); tx.company.findFirst.mockResolvedValue({ mfaRequired: true }); const service = new AuthService(prisma); const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' }; await expect(service.disableMfa(actor, password, { totpCode: createTotpCode('JBSWY3DPEHPK3PXP') })).rejects.toBeInstanceOf(ForbiddenException); expect(tx.user.update).not.toHaveBeenCalled(); });
+
   it('allows disabling MFA with a valid one-time recovery code', async () => {
     const recoveryCode = '0123456789abcdef0123456789abcdef';
     const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), mfaLastTotpStep: null };
@@ -117,6 +136,28 @@ describe('AuthService', () => {
     await expect(service.disableMfa(actor, password, { recoveryCode })).resolves.toEqual({ disabled: true });
     expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalled();
     expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mfaEnabled: false, sessionVersion: { increment: 1 } }) }));
+  });
+
+  it('rotates recovery codes only after password and fresh TOTP verification', async () => {
+    const secret = 'JBSWY3DPEHPK3PXP';
+    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaLastTotpStep: null };
+    const { prisma, tx } = fakePrisma(user);
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    const result = await service.regenerateRecoveryCodes(actor, password, { totpCode: createTotpCode(secret) });
+    expect(result.recoveryCodes).toHaveLength(10);
+    expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { installationId, userId, usedAt: null }, data: { usedAt: expect.any(Date) } }));
+    expect(tx.mfaRecoveryCode.createMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.arrayContaining([expect.objectContaining({ installationId, userId, codeHash: expect.any(String) })]) }));
+    expect(tx.auditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'auth.mfa.recovery_codes_regenerated' }) }));
+  });
+
+  it('rejects recovery-code regeneration without exactly one MFA credential', async () => {
+    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey) };
+    const { prisma, tx } = fakePrisma(user);
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    await expect(service.regenerateRecoveryCodes(actor, password, {})).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(tx.mfaRecoveryCode.createMany).not.toHaveBeenCalled();
   });
 
   it('starts MFA enrollment with encrypted pending secret and provisioning URI', async () => {

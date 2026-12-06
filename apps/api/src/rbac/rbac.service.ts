@@ -6,6 +6,46 @@ import { AuthenticatedSession } from '../auth/auth.service';
 export class RbacService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async getMfaPolicy(actor: AuthenticatedSession): Promise<{ companyRequired: boolean; rolePolicies: Array<{ id: string; name: string; mfaRequired: boolean }> }> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      await this.requireAdministrator(tx, actor);
+      const [company, roles] = await Promise.all([
+        tx.company.findFirst({ where: { id: actor.companyId, installationId: actor.installationId }, select: { mfaRequired: true } }),
+        tx.role.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId }, select: { id: true, name: true, mfaRequired: true }, orderBy: { name: 'asc' } }),
+      ]);
+      if (!company) throw new NotFoundException('Company not found.');
+      return { companyRequired: company.mfaRequired, rolePolicies: roles };
+    });
+  }
+
+  async setCompanyMfaRequired(actor: AuthenticatedSession, required: boolean): Promise<{ mfaRequired: boolean }> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      await this.requireAdministrator(tx, actor);
+      if (required) {
+        const unenrolled = await tx.membership.count({ where: { installationId: actor.installationId, companyId: actor.companyId, isActive: true, user: { isActive: true, mfaEnabled: false } } });
+        if (unenrolled > 0) throw new ConflictException('All active company members must enroll in MFA before making it mandatory.');
+      }
+      await tx.company.update({ where: { id: actor.companyId }, data: { mfaRequired: required } });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, action: 'security.mfa.company_policy_changed', metadata: { required } } });
+      return { mfaRequired: required };
+    });
+  }
+
+  async setRoleMfaRequired(actor: AuthenticatedSession, roleId: string, required: boolean): Promise<{ roleId: string; mfaRequired: boolean }> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      await this.requireAdministrator(tx, actor);
+      const role = await tx.role.findFirst({ where: { id: roleId, installationId: actor.installationId, companyId: actor.companyId }, select: { id: true } });
+      if (!role) throw new NotFoundException('Role not found.');
+      if (required) {
+        const unenrolled = await tx.membershipRole.count({ where: { installationId: actor.installationId, companyId: actor.companyId, roleId, membership: { isActive: true, user: { isActive: true, mfaEnabled: false } } } });
+        if (unenrolled > 0) throw new ConflictException('All active members assigned to this role must enroll in MFA first.');
+      }
+      await tx.role.update({ where: { id: roleId }, data: { mfaRequired: required } });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, action: 'security.mfa.role_policy_changed', metadata: { roleId, required } } });
+      return { roleId, mfaRequired: required };
+    });
+  }
+
   async listRoles(actor: AuthenticatedSession) {
     return this.prisma.withTenantScope(actor, async (tx: any) => {
       await this.requirePermission(tx, actor, 'roles.read');
@@ -81,8 +121,9 @@ export class RbacService {
       await this.lockCompany(tx, actor.companyId);
       const membership = await this.findMembership(tx, actor, membershipId);
       if (membership.userId === actor.userId) throw new ForbiddenException('You cannot change your own role assignments.');
-      const roles = roleIds.length ? await tx.role.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId, id: { in: roleIds } }, select: { id: true, isSystem: true } }) : [];
+      const roles = roleIds.length ? await tx.role.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId, id: { in: roleIds } }, select: { id: true, isSystem: true, mfaRequired: true } }) : [];
       if (roles.length !== roleIds.length) throw new BadRequestException('One or more roles are not available in this company.');
+      if (roles.some((role: any) => role.mfaRequired) && !membership.user?.mfaEnabled) throw new ConflictException('The target user must enroll in MFA before assignment to this role.');
       const requestedAdministrator = roles.some((role: any) => role.isSystem);
       const currentAdmin = membership.roleLinks.some((link: any) => link.role.isSystem);
       const willBeAdmin = requestedAdministrator;
@@ -130,7 +171,7 @@ export class RbacService {
   }
 
   private async findMembership(tx: any, actor: AuthenticatedSession, membershipId: string) {
-    const membership = await tx.membership.findFirst({ where: { id: membershipId, installationId: actor.installationId, companyId: actor.companyId }, include: { roleLinks: { include: { role: { select: { id: true, name: true, isSystem: true } } } } } });
+    const membership = await tx.membership.findFirst({ where: { id: membershipId, installationId: actor.installationId, companyId: actor.companyId }, include: { user: { select: { mfaEnabled: true } }, roleLinks: { include: { role: { select: { id: true, name: true, isSystem: true, mfaRequired: true } } } } } });
     if (!membership) throw new NotFoundException('Company membership not found.');
     return membership;
   }
