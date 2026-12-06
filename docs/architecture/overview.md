@@ -6,7 +6,7 @@ MFC is a separately deployable commercial product. Each customer receives an iso
 
 ## Architecture style
 
-The first release uses a modular monolith implemented with ASP.NET Core on .NET 10 LTS. Modules communicate through explicit application contracts. Cross-module asynchronous work uses domain/integration events and a transactional outbox; direct database writes by external systems are prohibited.
+The backend is a NestJS 11 / TypeScript modular monolith using Prisma for persistence and PostgreSQL as the authoritative store. Modules communicate through explicit application contracts. Cross-module asynchronous work uses domain/integration events and a transactional outbox; direct database writes by external systems are prohibited.
 
 ## Initial bounded contexts
 
@@ -21,7 +21,7 @@ Accounting domains will be introduced in MFC-PLAN-02, not prematurely implemente
 
 ## Data isolation
 
-A customer installation has its own PostgreSQL deployment. Within it, company/entity/branch context is explicit, mandatory, and enforced in server-side authorization and data-access boundaries. PostgreSQL row-level security is defense in depth, not a replacement for application authorization. Tests must attempt cross-company and cross-entity access.
+A customer installation has its own PostgreSQL deployment. Within it, company/entity/branch context is explicit, mandatory, and enforced in server-side authorization and data-access boundaries. PostgreSQL row-level security is defense in depth, not a replacement for application authorization. Prisma operations on company-owned data must run inside a transaction that sets transaction-local `mfc.installation_id` and `mfc.company_id` values. Tests must attempt cross-company and cross-entity access.
 
 ## Security boundaries
 
@@ -34,8 +34,8 @@ A customer installation has its own PostgreSQL deployment. Within it, company/en
 
 ## Deployment
 
-Docker Compose is the baseline deployment. Development, staging, and production are separate environments with separate credentials, databases, keys, and data. Kubernetes may be an optional future deployment profile, not a first-release dependency.
+Docker Compose is the baseline deployment. Development, staging, and production are separate environments with separate credentials, databases, keys, and data. Kubernetes may be an optional future deployment profile, not a first-release dependency. The API runtime is bound to loopback on host port 8081 and PostgreSQL is only reachable on the private Compose network.
 
 ## Data ownership boundary
 
-Each customer installation is a separately deployed MFC instance with its own PostgreSQL database. Within an installation, a company is the mandatory data-access boundary; legal entities and branches are children of that company. `InstallationScope` is required by `MfcDbContext`, and EF Core global filters scope company-owned records to both the active installation and company. Composite primary/foreign keys preserve the same ownership boundary in the relational model. Database-level row security is a separate defense-in-depth requirement and is not yet certified by this foundation slice.
+Each customer installation is a separately deployed MFC instance with its own PostgreSQL database. Within an installation, a company is the mandatory data-access boundary; legal entities and branches are children of that company. Composite primary/foreign keys preserve the same ownership boundary in the relational model. RLS is enabled and forced on company-owned tables; the API connects through a non-superuser, non-BYPASSRLS role.

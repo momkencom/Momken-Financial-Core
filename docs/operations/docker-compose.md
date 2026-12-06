@@ -1,9 +1,13 @@
-# Docker Compose Deployment
+# Docker Compose Operations
 
-The baseline Compose stack contains the ASP.NET Core API and PostgreSQL. PostgreSQL is only reachable on the private Compose network; the API is bound to loopback on host port 8081 for local reverse-proxy integration. Do not expose this port publicly without a hardened HTTPS reverse proxy.
+The reference Compose stack contains the NestJS API and PostgreSQL. PostgreSQL is reachable only on the private Compose network. The API is bound to loopback on host port 8081 for local reverse-proxy integration. Do not expose this port publicly without a hardened HTTPS reverse proxy.
 
-Create a local `.env` from `.env.example` and replace the placeholder with a unique random database password before starting the stack. `.env` is excluded from Git. Do not use the example placeholder as a credential.
+Apply the initial Prisma migration explicitly after starting PostgreSQL:
 
-The PostgreSQL data volume uses the PostgreSQL 18 data-directory layout. Backups must be configured independently; Docker volumes are persistence, not backups.
+```bash
+docker compose up -d postgres
+docker compose --profile manual run --rm migrate
+docker compose up -d api
+```
 
-The Compose file is configuration-validated during this phase. The stack is not started automatically on the shared development server; starting persistent services requires a separate deployment decision and resource review.
+The migration profile uses the database administrator connection. The API runtime uses the restricted `mfc_app` login and `mfc_runtime` role. Never give the API container the administrator credentials.

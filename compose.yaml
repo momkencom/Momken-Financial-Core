@@ -23,40 +23,31 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  bootstrap:
+  migrate:
     profiles: ["manual"]
     build:
-      context: .
-      dockerfile: tools/Mfc.Bootstrap/Dockerfile
+      context: ./apps/api
+      dockerfile: Dockerfile
+      target: build
+    command: ["npm", "run", "prisma:migrate:deploy"]
     environment:
-      MFC_MIGRATION_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_admin;Password=${MFC_DB_ADMIN_PASSWORD}"
-      MFC_BOOTSTRAP_TOKEN_FILE: /run/secrets/mfc-bootstrap.token
-    volumes:
-      - type: bind
-        source: ${MFC_BOOTSTRAP_TOKEN_HOST_PATH:-./mfc-bootstrap.token}
-        target: /run/secrets/mfc-bootstrap.token
-        read_only: true
+      DATABASE_URL: "postgresql://mfc_admin:${MFC_DB_ADMIN_PASSWORD}@postgres:5432/mfc?schema=public"
     depends_on:
       postgres:
         condition: service_healthy
     networks:
       - mfc-internal
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
 
   api:
     build:
-      context: ./apps/api/Mfc.Api
+      context: ./apps/api
       dockerfile: Dockerfile
+      target: production
     restart: unless-stopped
     environment:
-      ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_HTTP_PORTS: 8080
-      MFC_DB_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_app;Password=${MFC_DB_PASSWORD};Options=-c role=mfc_runtime"
-      MFC_DATA_PROTECTION_KEYS_PATH: /var/lib/mfc/keys
+      NODE_ENV: production
+      PORT: 8080
+      DATABASE_URL: "postgresql://mfc_app:${MFC_DB_PASSWORD}@postgres:5432/mfc?schema=public&options=-c%20role%3Dmfc_runtime"
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:
@@ -65,8 +56,6 @@ services:
     networks:
       - mfc-internal
     read_only: true
-    volumes:
-      - mfc-data-protection-keys:/var/lib/mfc/keys
     tmpfs:
       - /tmp
     security_opt:
@@ -79,4 +68,3 @@ networks:
 
 volumes:
   mfc-postgres-data:
-  mfc-data-protection-keys:

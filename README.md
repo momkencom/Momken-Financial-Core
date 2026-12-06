@@ -2,11 +2,12 @@
 
 On-premise-first financial platform designed for one customer installation, supporting multiple companies, legal entities, and branches.
 
-## Approved platform decisions
+## Platform
 
-- Backend: .NET 10 LTS / ASP.NET Core
-- Frontend: Next.js + TypeScript
-- Database: PostgreSQL with Entity Framework Core and Npgsql
+- Backend: NestJS 11 + TypeScript (Node.js 22 LTS)
+- ORM and migrations: Prisma 6
+- Database: PostgreSQL 18
+- Frontend: Next.js + TypeScript (separate application)
 - Identity: locally operated MFC Identity service; no Keycloak
 - Authorization: RBAC + ABAC + Separation of Duties
 - Deployment: Docker Compose
@@ -16,7 +17,7 @@ On-premise-first financial platform designed for one customer installation, supp
 
 ## Repository status
 
-This repository is the implementation workspace for MFC-PLAN-01 (Platform Foundation). The project is under active foundation development; no production-readiness or financial certification is implied by repository creation.
+The .NET backend has been retired and removed. The NestJS backend is the active implementation baseline. The current TypeScript API slice provides liveness/readiness checks and the initial Prisma data model/migration for installation, company, organization, identity, sessions, and company-scoped RBAC. Authentication, secure bootstrap, management APIs, and accounting modules must be reimplemented and revalidated before the platform is production-ready. No production-readiness or financial certification is implied.
 
 ## Documentation
 
@@ -30,6 +31,15 @@ This repository is the implementation workspace for MFC-PLAN-01 (Platform Founda
 
 ## Local development
 
-Prerequisites: .NET 10 SDK, Docker Engine with Compose, Git, and Node.js LTS for the web application (added in the relevant phase).
+Prerequisites: Node.js 22 LTS, npm, Docker Engine with Compose, and Git.
+
+```bash
+cd apps/api
+npm ci
+npx prisma generate
+npm run start:dev
+```
+
+The API listens on port 8080 and exposes `/api/health/live` and `/api/health/ready`. Set `DATABASE_URL` for readiness checks. Database migrations are applied explicitly using `npm run prisma:migrate:deploy` with an appropriately privileged migration connection; the API runtime must use the restricted `mfc_app` login with `mfc_runtime` role.
 
 Never commit secrets, customer data, signing private keys, database dumps, or production configuration.

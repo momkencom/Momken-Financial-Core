@@ -1,14 +1,11 @@
-# .NET
-**/bin/
-**/obj/
-.vs/
-*.user
-*.suo
-
-# Node
+# Node / NestJS
 node_modules/
-.next/
+**/node_modules/
 dist/
+**/dist/
+coverage/
+**/coverage/
+*.tsbuildinfo
 
 # Environment and secrets
 .env
