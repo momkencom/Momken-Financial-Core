@@ -49,3 +49,5 @@ Never commit secrets, customer data, signing private keys, database dumps, or pr
 - [Secure first-install provisioning](docs/security/initial-provisioning.md)
 
 - [Local authentication and session security](docs/security/authentication.md)
+
+- [RBAC management API and security invariants](docs/security/rbac-management.md)
