@@ -1,4 +1,5 @@
 using Mfc.Api.Data;
+using Mfc.Api.Identity;
 using Microsoft.EntityFrameworkCore;
 using Mfc.Api.Tenancy;
 
@@ -19,10 +20,13 @@ public static class MfcDataAccessServiceCollectionExtensions
         services.AddSingleton<InstallationScopeResolver>();
         services.AddScoped(sp =>
         {
-            var principal = sp.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
-            if (principal is null)
-                throw new InstallationScopeResolutionException("An HTTP request identity is required to create a scoped database context.");
-            return sp.GetRequiredService<InstallationScopeResolver>().Resolve(principal);
+            var httpContext = sp.GetRequiredService<IHttpContextAccessor>().HttpContext;
+            var principal = httpContext?.User;
+            if (principal?.Identity?.IsAuthenticated == true)
+                return sp.GetRequiredService<InstallationScopeResolver>().Resolve(principal);
+            if (httpContext?.Items.TryGetValue(LoginScopeContext.ItemKey, out var loginScope) == true && loginScope is InstallationScope scope)
+                return scope;
+            throw new InstallationScopeResolutionException("An authenticated identity or an explicit login lookup scope is required to create a scoped database context.");
         });
         services.AddDbContext<MfcDbContext>((_, options) => options.UseNpgsql(connectionString));
         return services;

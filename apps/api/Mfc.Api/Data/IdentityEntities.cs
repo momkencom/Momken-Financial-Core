@@ -14,6 +14,7 @@ public sealed class UserAccount
     public DateTimeOffset? LockoutEnd { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    public string ConcurrencyStamp { get; set; } = Guid.NewGuid().ToString("N");
 }
 
 public sealed class PasswordCredential
@@ -39,7 +40,7 @@ public sealed class UserSession
     public Guid InstallationId { get; set; }
     public Guid Id { get; set; }
     public Guid UserId { get; set; }
-    public string RefreshTokenHash { get; set; } = string.Empty;
+    public string SessionTokenHash { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }

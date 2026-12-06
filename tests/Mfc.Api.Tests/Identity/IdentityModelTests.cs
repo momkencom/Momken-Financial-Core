@@ -27,9 +27,10 @@ public sealed class IdentityModelTests
         Assert.Equal("company_memberships", membership!.GetTableName());
         Assert.Equal("user_sessions", session!.GetTableName());
         Assert.NotNull(account.FindProperty(nameof(UserAccount.NormalizedUserName)));
+        Assert.True(account.FindProperty(nameof(UserAccount.ConcurrencyStamp))!.IsConcurrencyToken);
         Assert.NotNull(password.FindProperty(nameof(PasswordCredential.PasswordHash)));
         Assert.Null(password.FindProperty("Password"));
-        Assert.NotNull(session.FindProperty(nameof(UserSession.RefreshTokenHash)));
+        Assert.NotNull(session.FindProperty(nameof(UserSession.SessionTokenHash)));
         Assert.Null(session.FindProperty("RefreshToken"));
         Assert.True(password.FindProperty(nameof(PasswordCredential.ConcurrencyStamp))!.IsConcurrencyToken);
     }

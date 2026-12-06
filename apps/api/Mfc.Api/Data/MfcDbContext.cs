@@ -81,6 +81,7 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
             entity.Property(x => x.NormalizedUserName).HasMaxLength(256).IsRequired();
             entity.Property(x => x.Email).HasMaxLength(320);
             entity.Property(x => x.NormalizedEmail).HasMaxLength(320);
+            entity.Property(x => x.ConcurrencyStamp).HasMaxLength(64).IsRequired().IsConcurrencyToken();
             entity.HasIndex(x => new { x.InstallationId, x.NormalizedUserName }).IsUnique();
             entity.HasIndex(x => new { x.InstallationId, x.NormalizedEmail }).IsUnique();
             entity.HasOne<Installation>().WithMany().HasForeignKey(x => x.InstallationId).OnDelete(DeleteBehavior.Restrict);
@@ -110,10 +111,10 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
         {
             entity.ToTable("user_sessions");
             entity.HasKey(x => new { x.InstallationId, x.Id });
-            entity.Property(x => x.RefreshTokenHash).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.SessionTokenHash).HasMaxLength(128).IsRequired();
             entity.Property(x => x.DeviceName).HasMaxLength(200);
             entity.HasOne<UserAccount>().WithMany().HasForeignKey(x => new { x.InstallationId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
-            entity.HasIndex(x => new { x.InstallationId, x.RefreshTokenHash }).IsUnique();
+            entity.HasIndex(x => new { x.InstallationId, x.SessionTokenHash }).IsUnique();
             entity.HasIndex(x => new { x.InstallationId, x.UserId, x.ExpiresAt });
             entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
         });

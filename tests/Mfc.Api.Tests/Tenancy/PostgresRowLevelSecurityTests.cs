@@ -164,7 +164,7 @@ public sealed class PostgresRowLevelSecurityTests
             seed.CompanyMemberships.AddRange(
                 new CompanyMembership { InstallationId = installationA, CompanyId = companyA, UserId = userA, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
                 new CompanyMembership { InstallationId = installationA, CompanyId = companyB, UserId = userA, IsActive = true, CreatedAt = DateTimeOffset.UtcNow });
-            seed.UserSessions.Add(new UserSession { InstallationId = installationA, Id = Guid.NewGuid(), UserId = userA, RefreshTokenHash = new string('a', 64), CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1) });
+            seed.UserSessions.Add(new UserSession { InstallationId = installationA, Id = Guid.NewGuid(), UserId = userA, SessionTokenHash = new string('a', 64), CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1) });
             await seed.SaveChangesAsync();
         }
 

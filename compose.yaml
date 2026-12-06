@@ -33,6 +33,7 @@ services:
       ASPNETCORE_HTTP_PORTS: 8080
       MFC_DB_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_app;Password=${MFC_DB_PASSWORD};Options=-c role=mfc_runtime"
       MFC_MIGRATION_CONNECTION: "Host=postgres;Database=mfc;Username=mfc_admin;Password=${MFC_DB_ADMIN_PASSWORD}"
+      MFC_DATA_PROTECTION_KEYS_PATH: /var/lib/mfc/keys
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:
@@ -41,6 +42,8 @@ services:
     networks:
       - mfc-internal
     read_only: true
+    volumes:
+      - mfc-data-protection-keys:/var/lib/mfc/keys
     tmpfs:
       - /tmp
     security_opt:
@@ -53,3 +56,4 @@ networks:
 
 volumes:
   mfc-postgres-data:
+  mfc-data-protection-keys:
