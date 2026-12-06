@@ -8,6 +8,8 @@ import { AuthGuard } from './auth/auth.guard';
 import { AuthService } from './auth/auth.service';
 import { RbacController } from './rbac/rbac.controller';
 import { RbacService } from './rbac/rbac.service';
+import { AccountsController } from './accounts/accounts.controller';
+import { AccountsService } from './accounts/accounts.service';
 
-@Module({ imports: [DatabaseModule], controllers: [AppController, AuthController, RbacController], providers: [HealthService, BootstrapService, AuthService, AuthGuard, RbacService] })
+@Module({ imports: [DatabaseModule], controllers: [AppController, AuthController, RbacController, AccountsController], providers: [HealthService, BootstrapService, AuthService, AuthGuard, RbacService, AccountsService] })
 export class AppModule {}

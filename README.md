@@ -51,3 +51,5 @@ Never commit secrets, customer data, signing private keys, database dumps, or pr
 - [Local authentication and session security](docs/security/authentication.md)
 
 - [RBAC management API and security invariants](docs/security/rbac-management.md)
+
+- [Account lifecycle, invitations, password reset and audit events](docs/security/account-lifecycle.md)

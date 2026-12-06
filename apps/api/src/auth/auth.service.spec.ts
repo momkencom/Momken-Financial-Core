@@ -81,6 +81,14 @@ describe('AuthService', () => {
     await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
+  it('rejects sessions created before the account security version changed', async () => {
+    const { prisma, tx } = fakePrisma();
+    const service = new AuthService(prisma);
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    tx.session.findFirst.mockResolvedValue({ sessionVersion: 0, user: { username: 'admin', sessionVersion: 1 } });
+    await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
   it('rejects invalid cookie signatures before database access', async () => {
     const { prisma } = fakePrisma();
     const service = new AuthService(prisma);

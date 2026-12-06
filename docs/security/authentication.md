@@ -27,5 +27,5 @@ The login installation/company identifiers are untrusted selectors only. They ar
 ## Deployment notes and remaining hardening
 
 - The IP limiter is process-local and resets when the API restarts. Before horizontal scaling, replace it with a shared, atomic limiter (for example PostgreSQL or Redis) and configure trusted proxy IP handling explicitly. Do not trust arbitrary forwarded headers.
-- Password reset/recovery, MFA/TOTP, passkeys/WebAuthn, session listing/revocation UI, audit events, and session rotation are not included in this stage.
+- Account invitation/activation, administrator-issued password reset, password change, installation-wide session-version invalidation, and append-only company-scoped audit events are implemented in [account lifecycle](account-lifecycle.md). MFA/TOTP, passkeys/WebAuthn, session listing/revocation UI, and automated email delivery remain out of scope.
 - Keep `mfc_admin` restricted to migrations and offline provisioning. The API must connect using the restricted `mfc_app` login and `mfc_runtime` role; never give the API the admin connection string.

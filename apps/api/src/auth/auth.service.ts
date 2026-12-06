@@ -47,7 +47,7 @@ export class AuthService {
       this.ipAttempts.delete(clientIp);
       const rawToken = randomBytes(32).toString('base64url');
       const expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
-      const session = await tx.session.create({ data: { installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), expiresAt } });
+      const session = await tx.session.create({ data: { installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt } });
       const payload: CookiePayload = { v: 1, i: input.installationId, c: input.companyId, u: user.id, t: rawToken };
       return { cookieValue: this.signPayload(payload), user: { id: user.id, username: user.username }, expiresAt };
     });
@@ -58,8 +58,8 @@ export class AuthService {
     const payload = this.readPayload(cookieValue);
     return this.prisma.withTenantScope({ installationId: payload.i, companyId: payload.c }, async (tx: any) => {
       const now = new Date();
-      const session = await tx.session.findFirst({ where: { installationId: payload.i, companyId: payload.c, userId: payload.u, tokenHash: this.hash(payload.t), revokedAt: null, expiresAt: { gt: now }, user: { isActive: true, memberships: { some: { companyId: payload.c, isActive: true } } } }, include: { user: { select: { username: true } } } });
-      if (!session) throw new UnauthorizedException('Session is invalid or expired.');
+      const session = await tx.session.findFirst({ where: { installationId: payload.i, companyId: payload.c, userId: payload.u, tokenHash: this.hash(payload.t), revokedAt: null, expiresAt: { gt: now }, user: { isActive: true, memberships: { some: { companyId: payload.c, isActive: true } } } }, include: { user: { select: { username: true, sessionVersion: true } } } });
+      if (!session || session.sessionVersion !== session.user.sessionVersion) throw new UnauthorizedException('Session is invalid or expired.');
       return { installationId: payload.i, companyId: payload.c, userId: payload.u, username: session.user.username, sessionId: session.id };
     });
   }
@@ -117,7 +117,7 @@ export class AuthService {
     } catch { throw new UnauthorizedException('Invalid session cookie.'); }
   }
   private isUuid(value: unknown): value is string { return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
-  private async verifyPassword(password: string, encoded: string | undefined): Promise<boolean> {
+  private async verifyPassword(password: string, encoded: string | null | undefined): Promise<boolean> {
     let salt = DUMMY_SALT; let expected = DUMMY_HASH;
     if (encoded) {
       const parts = encoded.split('$');

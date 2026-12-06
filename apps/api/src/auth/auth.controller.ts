@@ -2,6 +2,9 @@ import { Body, Controller, Get, Headers, Post, Req, Res, UnauthorizedException, 
 import { IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthService, AuthenticatedSession } from './auth.service';
 import { AuthGuard } from './auth.guard';
+import { AccountsService } from '../accounts/accounts.service';
+
+class AccountTokenDto { @IsString() @MinLength(80) @MaxLength(256) token!: string; @IsString() @MinLength(12) @MaxLength(256) password!: string; }
 
 class LoginDto {
   @IsUUID() installationId!: string;
@@ -22,7 +25,19 @@ function readCookie(header: string | undefined, name: string): string | undefine
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(private readonly auth: AuthService, private readonly accounts: AccountsService) {}
+
+  @Post('activate')
+  async activate(@Body() body: AccountTokenDto, @Req() request: any, @Headers('x-mfc-csrf') csrfHeader: string) {
+    this.auth.assertCsrf(readCookie(request.headers.cookie, this.auth.cookieNames().csrf), csrfHeader);
+    return this.accounts.activate(body.token, body.password);
+  }
+
+  @Post('reset-password')
+  async resetPassword(@Body() body: AccountTokenDto, @Req() request: any, @Headers('x-mfc-csrf') csrfHeader: string) {
+    this.auth.assertCsrf(readCookie(request.headers.cookie, this.auth.cookieNames().csrf), csrfHeader);
+    return this.accounts.resetPassword(body.token, body.password);
+  }
 
   @Get('csrf')
   csrf(@Res({ passthrough: true }) response: any): { csrfToken: string } {

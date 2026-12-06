@@ -64,9 +64,10 @@ model User {
   installationId    String       @map("installation_id") @db.Uuid
   username          String       @db.VarChar(120)
   normalizedUsername String      @map("normalized_username") @db.VarChar(120)
-  passwordHash      String       @map("password_hash") @db.VarChar(500)
+  passwordHash      String?      @map("password_hash") @db.VarChar(500)
   isActive          Boolean      @default(true) @map("is_active")
   failedLoginCount  Int          @default(0) @map("failed_login_count")
+  sessionVersion    Int          @default(0) @map("session_version")
   lockedUntil       DateTime?    @map("locked_until") @db.Timestamptz(6)
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   installation      Installation @relation(fields: [installationId], references: [id], onDelete: Restrict)
@@ -98,6 +99,7 @@ model Session {
   companyId      String    @map("company_id") @db.Uuid
   userId         String    @map("user_id") @db.Uuid
   tokenHash      String    @unique @map("token_hash") @db.VarChar(64)
+  sessionVersion Int       @default(0) @map("session_version")
   expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(6)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -157,4 +159,33 @@ model BootstrapState {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
   @@map("bootstrap_states")
+}
+
+model AccountToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  installationId String    @map("installation_id") @db.Uuid
+  companyId      String    @map("company_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  purpose        String    @db.VarChar(32)
+  tokenHash      String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt     DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdByUserId String?  @map("created_by_user_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@index([installationId, companyId, userId, purpose])
+  @@map("account_tokens")
+}
+
+model AuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  installationId String   @map("installation_id") @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  actorUserId    String?  @map("actor_user_id") @db.Uuid
+  targetUserId   String?  @map("target_user_id") @db.Uuid
+  action         String   @db.VarChar(100)
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@index([installationId, companyId, createdAt])
+  @@index([installationId, targetUserId, createdAt])
+  @@map("audit_events")
 }
