@@ -47,3 +47,11 @@ public sealed class UserSession
     public DateTimeOffset? LastSeenAt { get; set; }
     public string? DeviceName { get; set; }
 }
+
+public sealed class BootstrapState
+{
+    public int Id { get; set; }
+    public DateTimeOffset CompletedAt { get; set; }
+    public Guid InstallationId { get; set; }
+    public string SetupTokenHash { get; set; } = string.Empty;
+}

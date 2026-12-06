@@ -17,6 +17,7 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
     public DbSet<PasswordCredential> PasswordCredentials => Set<PasswordCredential>();
     public DbSet<CompanyMembership> CompanyMemberships => Set<CompanyMembership>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
+    public DbSet<BootstrapState> BootstrapStates => Set<BootstrapState>();
 
     public async Task<IDbContextTransaction> BeginScopedTransactionAsync(CancellationToken cancellationToken = default)
     {
@@ -105,6 +106,14 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
             entity.HasOne<UserAccount>().WithMany().HasForeignKey(x => new { x.InstallationId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Company>().WithMany().HasForeignKey(x => new { x.InstallationId, x.CompanyId }).OnDelete(DeleteBehavior.Cascade);
             entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId);
+        });
+
+        modelBuilder.Entity<BootstrapState>(entity =>
+        {
+            entity.ToTable("bootstrap_state");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SetupTokenHash).HasMaxLength(64).IsRequired();
+            entity.ToTable("bootstrap_state", table => table.HasCheckConstraint("CK_bootstrap_state_singleton", "\"Id\" = 1"));
         });
 
         modelBuilder.Entity<UserSession>(entity =>

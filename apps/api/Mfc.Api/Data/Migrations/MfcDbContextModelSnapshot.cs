@@ -22,6 +22,33 @@ namespace Mfc.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Mfc.Api.Data.BootstrapState", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SetupTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("bootstrap_state", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_bootstrap_state_singleton", "\"Id\" = 1");
+                        });
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.Branch", b =>
                 {
                     b.Property<Guid>("InstallationId")
