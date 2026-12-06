@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthService, AuthenticatedSession } from './auth.service';
 import { AuthGuard } from './auth.guard';
@@ -60,6 +60,25 @@ export class AuthController {
     const session = request.auth as AuthenticatedSession | undefined;
     if (!session) throw new UnauthorizedException();
     return { user: { id: session.userId, username: session.username }, installationId: session.installationId, companyId: session.companyId };
+  }
+
+  @Get('sessions')
+  @UseGuards(AuthGuard)
+  sessions(@Req() request: any) { return this.auth.listSessions(request.auth as AuthenticatedSession); }
+
+  @Post('sessions/:sessionId/revoke')
+  @UseGuards(AuthGuard)
+  async revokeSession(@Req() request: any, @Param('sessionId', new ParseUUIDPipe()) sessionId: string, @Headers('x-mfc-csrf') csrfHeader: string) {
+    this.auth.assertCsrf(readCookie(request.headers.cookie, this.auth.cookieNames().csrf), csrfHeader);
+    await this.auth.revokeSession(request.auth as AuthenticatedSession, sessionId);
+    return { revoked: true as const };
+  }
+
+  @Post('sessions/revoke-others')
+  @UseGuards(AuthGuard)
+  async revokeOtherSessions(@Req() request: any, @Headers('x-mfc-csrf') csrfHeader: string) {
+    this.auth.assertCsrf(readCookie(request.headers.cookie, this.auth.cookieNames().csrf), csrfHeader);
+    return this.auth.revokeOtherSessions(request.auth as AuthenticatedSession);
   }
 
   @Post('logout')

@@ -1,4 +1,4 @@
-import { ForbiddenException, HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { PrismaService } from '../database/prisma.service';
@@ -18,13 +18,12 @@ interface CookiePayload { v: 1; i: string; c: string; u: string; t: string }
 
 @Injectable()
 export class AuthService {
-  private readonly ipAttempts = new Map<string, { count: number; resetAt: number }>();
   constructor(private readonly prisma: PrismaService) {}
   private get signingSecret(): string { return process.env.MFC_COOKIE_SIGNING_SECRET ?? ''; }
 
   async login(input: LoginInput, clientIp = 'unknown'): Promise<{ cookieValue: string; user: { id: string; username: string }; expiresAt: Date }> {
     this.assertSigningSecret();
-    this.consumeIpAttempt(clientIp);
+    await this.consumeIpAttempt({ installationId: input.installationId, companyId: input.companyId }, clientIp);
     const username = input.username.trim();
     if (!username || username.length > 120 || input.password.length > 256) throw new UnauthorizedException('Invalid credentials.');
     return this.prisma.withTenantScope({ installationId: input.installationId, companyId: input.companyId }, async (tx: any) => {
@@ -44,7 +43,6 @@ export class AuthService {
         throw new UnauthorizedException('Invalid credentials.');
       }
       await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
-      this.ipAttempts.delete(clientIp);
       const rawToken = randomBytes(32).toString('base64url');
       const expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
       const session = await tx.session.create({ data: { installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt } });
@@ -70,6 +68,30 @@ export class AuthService {
     });
   }
 
+  async listSessions(actor: AuthenticatedSession): Promise<Array<{ id: string; createdAt: Date; expiresAt: Date; isCurrent: boolean }>> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      const sessions = await tx.session.findMany({ where: { installationId: actor.installationId, companyId: actor.companyId, userId: actor.userId, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' }, take: 100, select: { id: true, createdAt: true, expiresAt: true } });
+      return sessions.map((session: any) => ({ ...session, isCurrent: session.id === actor.sessionId }));
+    });
+  }
+
+  async revokeSession(actor: AuthenticatedSession, sessionId: string): Promise<void> {
+    await this.prisma.withTenantScope(actor, async (tx: any) => {
+      if (sessionId === actor.sessionId) throw new ForbiddenException('Use logout to end the current session.');
+      const result = await tx.session.updateMany({ where: { id: sessionId, installationId: actor.installationId, companyId: actor.companyId, userId: actor.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      if (result.count !== 1) throw new NotFoundException('Active session not found.');
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.session.revoked', metadata: { sessionId } } });
+    });
+  }
+
+  async revokeOtherSessions(actor: AuthenticatedSession): Promise<{ revokedCount: number }> {
+    return this.prisma.withTenantScope(actor, async (tx: any) => {
+      const result = await tx.session.updateMany({ where: { installationId: actor.installationId, companyId: actor.companyId, userId: actor.userId, id: { not: actor.sessionId }, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.auditEvent.create({ data: { installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId: actor.userId, action: 'auth.sessions.others_revoked', metadata: { revokedCount: result.count } } });
+      return { revokedCount: result.count };
+    });
+  }
+
   assertCsrf(cookieToken: string | undefined, headerToken: string | undefined): void {
     if (!cookieToken || !headerToken || cookieToken.length < 32 || headerToken.length !== cookieToken.length) throw new ForbiddenException('CSRF validation failed.');
     const a = Buffer.from(cookieToken); const b = Buffer.from(headerToken);
@@ -82,17 +104,24 @@ export class AuthService {
   csrfCookieOptions(): Record<string, unknown> { return { httpOnly: false, secure: true, sameSite: 'strict', path: '/', maxAge: 10 * 60 * 1000 }; }
   clearSessionCookieOptions(): Record<string, unknown> { return { httpOnly: true, secure: true, sameSite: 'strict', path: '/', expires: new Date(0) }; }
 
-  private consumeIpAttempt(clientIp: string): void {
-    const now = Date.now();
-    const key = clientIp.slice(0, 128) || 'unknown';
-    const current = this.ipAttempts.get(key);
-    if (!current || current.resetAt <= now) {
-      if (this.ipAttempts.size > 10000) for (const [ip, entry] of this.ipAttempts) if (entry.resetAt <= now) this.ipAttempts.delete(ip);
-      this.ipAttempts.set(key, { count: 1, resetAt: now + 5 * 60 * 1000 });
-      return;
-    }
-    if (current.count >= 5) throw new HttpException('Too many login attempts. Try again later.', HttpStatus.TOO_MANY_REQUESTS);
-    current.count += 1;
+  private async consumeIpAttempt(scope: { installationId: string; companyId: string }, clientIp: string): Promise<void> {
+    const now = new Date();
+    const ipHash = createHmac('sha256', this.signingSecret).update((clientIp || 'unknown').slice(0, 128)).digest('hex');
+    const rows = await this.prisma.withTenantScope(scope, async (tx: any) => {
+      const result = await tx.$queryRaw`
+        INSERT INTO login_rate_limits (id, installation_id, ip_hash, attempts, window_started_at, reset_at)
+        VALUES (gen_random_uuid(), ${scope.installationId}::uuid, ${ipHash}, 1, ${now}, ${new Date(now.getTime() + 5 * 60 * 1000)})
+        ON CONFLICT (installation_id, ip_hash) DO UPDATE SET
+          attempts = CASE WHEN login_rate_limits.reset_at <= ${now} THEN 1 ELSE login_rate_limits.attempts + 1 END,
+          window_started_at = CASE WHEN login_rate_limits.reset_at <= ${now} THEN ${now} ELSE login_rate_limits.window_started_at END,
+          reset_at = CASE WHEN login_rate_limits.reset_at <= ${now} THEN ${new Date(now.getTime() + 5 * 60 * 1000)} ELSE login_rate_limits.reset_at END,
+          updated_at = ${now}
+        RETURNING attempts
+      ` as Array<{ attempts: number }>;
+      await tx.$executeRaw`DELETE FROM login_rate_limits WHERE reset_at < ${new Date(now.getTime() - 24 * 60 * 60 * 1000)}`;
+      return result;
+    });
+    if (!rows.length || rows[0].attempts > 5) throw new HttpException('Too many login attempts. Try again later.', HttpStatus.TOO_MANY_REQUESTS);
   }
 
   private assertSigningSecret(): void { if (Buffer.byteLength(this.signingSecret, 'utf8') < 32) throw new Error('MFC_COOKIE_SIGNING_SECRET must contain at least 32 bytes.'); }

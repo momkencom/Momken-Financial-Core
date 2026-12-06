@@ -6,6 +6,8 @@ import { AppModule } from './app.module';
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
   app.setGlobalPrefix('api');
+  const trustedProxyCidrs = (process.env.MFC_TRUSTED_PROXY_CIDRS ?? '').split(',').map((value) => value.trim()).filter(Boolean);
+  if (trustedProxyCidrs.length) app.getHttpAdapter().getInstance().set('trust proxy', trustedProxyCidrs);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.enableShutdownHooks();
   await app.listen(Number(process.env.PORT ?? 8080), '0.0.0.0');

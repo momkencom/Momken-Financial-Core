@@ -16,7 +16,10 @@ describe('AuthService', () => {
   function fakePrisma(user: any = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, memberships: [{ id: 'membership', isActive: true }] }) {
     const tx: any = {
       user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn().mockResolvedValue({ failedLoginCount: 1 }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      session: { create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'session', ...data })), findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      session: { create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'session', ...data })), findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      auditEvent: { create: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest.fn().mockResolvedValue([{ attempts: 1 }]),
+      $executeRaw: jest.fn().mockResolvedValue(0),
       membership: { findFirst: jest.fn().mockResolvedValue({ id: 'membership', isActive: true, user: { id: userId, username: 'admin', isActive: true } }) },
     };
     const prisma: any = { withTenantScope: jest.fn(async (_scope: any, fn: any) => fn(tx)) };
@@ -65,12 +68,72 @@ describe('AuthService', () => {
   });
 
   it('limits repeated login attempts from the same client IP', async () => {
-    const { prisma } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 5, lockedUntil: new Date(Date.now() + 60000), memberships: [{ id: 'membership', isActive: true }] });
+    const { prisma, tx } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 5, lockedUntil: new Date(Date.now() + 60000), memberships: [{ id: 'membership', isActive: true }] });
+    let persistedAttempts = 0;
+    tx.$queryRaw.mockImplementation(async () => [{ attempts: ++persistedAttempts }]);
     const service = new AuthService(prisma);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await expect(service.login({ installationId, companyId, username: 'admin', password: 'bad-password' }, '198.51.100.20')).rejects.toBeInstanceOf(UnauthorizedException);
     }
     await expect(service.login({ installationId, companyId, username: 'admin', password: 'bad-password' }, '198.51.100.20')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('persists login rate limits in PostgreSQL instead of process memory', async () => {
+    const { prisma, tx } = fakePrisma();
+    const service = new AuthService(prisma);
+    await service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.55');
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(prisma.withTenantScope).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects login when the database-backed IP counter exceeds the threshold', async () => {
+    const { prisma, tx } = fakePrisma();
+    tx.$queryRaw.mockResolvedValue([{ attempts: 6 }]);
+    const service = new AuthService(prisma);
+    await expect(service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.56')).rejects.toMatchObject({ status: 429 });
+    expect(tx.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('lists only the current user sessions and marks the current session', async () => {
+    const { prisma, tx } = fakePrisma();
+    tx.session.findMany.mockResolvedValue([{ id: 'session-current', createdAt: new Date(), expiresAt: new Date(), revokedAt: null }]);
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    const result = await service.listSessions(actor);
+    expect(result[0].isCurrent).toBe(true);
+    expect(tx.session.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ installationId, companyId, userId }) }));
+  });
+
+  it('revokes a selected session only within the current user and company', async () => {
+    const { prisma, tx } = fakePrisma();
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    await service.revokeSession(actor, 'session-other');
+    expect(tx.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'session-other', installationId, companyId, userId, revokedAt: null }, data: { revokedAt: expect.any(Date) } }));
+  });
+
+  it('prevents revoking the current session through the session manager', async () => {
+    const { prisma, tx } = fakePrisma();
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    await expect(service.revokeSession(actor, 'session-current')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.session.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('returns not found when the requested session is not owned by the current user', async () => {
+    const { prisma, tx } = fakePrisma();
+    tx.session.updateMany.mockResolvedValue({ count: 0 });
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    await expect(service.revokeSession(actor, 'session-foreign')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('revokes all other active sessions without revoking the current session', async () => {
+    const { prisma, tx } = fakePrisma();
+    const service = new AuthService(prisma);
+    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
+    await service.revokeOtherSessions(actor);
+    expect(tx.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { installationId, companyId, userId, id: { not: 'session-current' }, revokedAt: null }, data: { revokedAt: expect.any(Date) } }));
   });
 
   it('rejects a validly signed cookie when its database session is revoked or expired', async () => {

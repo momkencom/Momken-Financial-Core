@@ -13,6 +13,7 @@ model Installation {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   companies   Company[]
   users       User[]
+  loginRateLimits LoginRateLimit[]
   bootstrap   BootstrapState?
   @@map("installations")
 }
@@ -93,6 +94,21 @@ model Membership {
   @@map("memberships")
 }
 
+model LoginRateLimit {
+  id             String   @id @default(uuid()) @db.Uuid
+  installationId String   @map("installation_id") @db.Uuid
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  ipHash         String   @map("ip_hash") @db.VarChar(64)
+  attempts       Int      @default(0)
+  windowStartedAt DateTime @map("window_started_at") @db.Timestamptz(6)
+  resetAt        DateTime @map("reset_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  @@unique([installationId, ipHash])
+  @@index([resetAt])
+  @@map("login_rate_limits")
+}
+
 model Session {
   id             String    @id @default(uuid()) @db.Uuid
   installationId String    @map("installation_id") @db.Uuid
@@ -105,6 +121,7 @@ model Session {
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   company        Company   @relation(fields: [installationId, companyId], references: [installationId, id], onDelete: Restrict)
   user           User      @relation(fields: [installationId, userId], references: [installationId, id], onDelete: Restrict)
+  @@index([installationId, companyId, userId, createdAt])
   @@map("sessions")
 }
 
