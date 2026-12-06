@@ -1,3 +1,4 @@
+using Mfc.Api.Authorization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -35,6 +36,7 @@ public static class MfcAuthenticationExtensions
                 options.ReturnUrlParameter = "returnUrl";
             });
         services.AddAuthorization();
+        services.AddMfcPermissionAuthorization();
         services.AddAntiforgery(options =>
         {
             options.HeaderName = "X-MFC-CSRF";

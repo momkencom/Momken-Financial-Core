@@ -152,6 +152,33 @@ namespace Mfc.Api.Data.Migrations
                     b.ToTable("legal_entities", (string)null);
                 });
 
+            modelBuilder.Entity("Mfc.Api.Data.MembershipRole", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AssignedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("InstallationId", "CompanyId", "UserId", "RoleId");
+
+                    b.HasIndex("InstallationId", "CompanyId", "RoleId");
+
+                    b.ToTable("membership_roles", (string)null);
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.PasswordCredential", b =>
                 {
                     b.Property<Guid>("InstallationId")
@@ -177,6 +204,194 @@ namespace Mfc.Api.Data.Migrations
                     b.HasKey("InstallationId", "UserId");
 
                     b.ToTable("password_credentials", (string)null);
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.PermissionCatalogEntry", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("Module")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("permission_catalog", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "users.read",
+                            Module = "identity",
+                            Name = "View users"
+                        },
+                        new
+                        {
+                            Code = "users.manage",
+                            Module = "identity",
+                            Name = "Manage users"
+                        },
+                        new
+                        {
+                            Code = "roles.read",
+                            Module = "identity",
+                            Name = "View roles"
+                        },
+                        new
+                        {
+                            Code = "roles.manage",
+                            Module = "identity",
+                            Name = "Manage roles and assignments"
+                        },
+                        new
+                        {
+                            Code = "rbac.permissions.read",
+                            Module = "identity",
+                            Name = "View permission catalog"
+                        },
+                        new
+                        {
+                            Code = "organization.read",
+                            Module = "organization",
+                            Name = "View organization structure"
+                        },
+                        new
+                        {
+                            Code = "organization.manage",
+                            Module = "organization",
+                            Name = "Manage organization structure"
+                        },
+                        new
+                        {
+                            Code = "ledger.accounts.read",
+                            Module = "ledger",
+                            Name = "View chart of accounts"
+                        },
+                        new
+                        {
+                            Code = "ledger.accounts.manage",
+                            Module = "ledger",
+                            Name = "Manage chart of accounts"
+                        },
+                        new
+                        {
+                            Code = "ledger.journals.read",
+                            Module = "ledger",
+                            Name = "View journal entries"
+                        },
+                        new
+                        {
+                            Code = "ledger.journals.create",
+                            Module = "ledger",
+                            Name = "Create journal drafts"
+                        },
+                        new
+                        {
+                            Code = "ledger.journals.approve",
+                            Module = "ledger",
+                            Name = "Approve journal entries"
+                        },
+                        new
+                        {
+                            Code = "ledger.journals.post",
+                            Module = "ledger",
+                            Name = "Post journal entries"
+                        },
+                        new
+                        {
+                            Code = "ledger.journals.reverse",
+                            Module = "ledger",
+                            Name = "Reverse posted journal entries"
+                        },
+                        new
+                        {
+                            Code = "ledger.periods.manage",
+                            Module = "ledger",
+                            Name = "Manage accounting periods"
+                        },
+                        new
+                        {
+                            Code = "ledger.reports.read",
+                            Module = "reporting",
+                            Name = "View financial reports"
+                        },
+                        new
+                        {
+                            Code = "finance.settings.manage",
+                            Module = "finance",
+                            Name = "Manage finance settings"
+                        },
+                        new
+                        {
+                            Code = "audit.read",
+                            Module = "security",
+                            Name = "View audit events"
+                        });
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.Role", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsSystem")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.HasKey("InstallationId", "CompanyId", "Id");
+
+                    b.HasIndex("InstallationId", "CompanyId", "NormalizedName")
+                        .IsUnique();
+
+                    b.ToTable("roles", (string)null);
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.RolePermission", b =>
+                {
+                    b.Property<Guid>("InstallationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PermissionCode")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("InstallationId", "CompanyId", "RoleId", "PermissionCode");
+
+                    b.HasIndex("PermissionCode");
+
+                    b.ToTable("role_permissions", (string)null);
                 });
 
             modelBuilder.Entity("Mfc.Api.Data.UserAccount", b =>
@@ -324,11 +539,50 @@ namespace Mfc.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Mfc.Api.Data.MembershipRole", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.Role", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "CompanyId", "RoleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Mfc.Api.Data.CompanyMembership", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "CompanyId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Mfc.Api.Data.PasswordCredential", b =>
                 {
                     b.HasOne("Mfc.Api.Data.UserAccount", null)
                         .WithOne()
                         .HasForeignKey("Mfc.Api.Data.PasswordCredential", "InstallationId", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.Role", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.Company", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Mfc.Api.Data.RolePermission", b =>
+                {
+                    b.HasOne("Mfc.Api.Data.PermissionCatalogEntry", null)
+                        .WithMany()
+                        .HasForeignKey("PermissionCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Mfc.Api.Data.Role", null)
+                        .WithMany()
+                        .HasForeignKey("InstallationId", "CompanyId", "RoleId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Mfc.Api.Data;
 using Mfc.Api.Identity;
+using Mfc.Api.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -29,6 +30,7 @@ app.MapGet("/health/ready", () => Results.Ok(new HealthStatus("ready")))
     .ExcludeFromDescription();
 
 app.MapMfcAuthEndpoints();
+app.MapMfcRbacEndpoints();
 
 app.MapGet("/", () => Results.Ok(new
 {

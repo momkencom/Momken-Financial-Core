@@ -1,3 +1,4 @@
+using Mfc.Api.Authorization;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -58,6 +59,32 @@ public sealed class MfcBootstrapService(MfcDbContext db, IPasswordHasher<UserAcc
                 IsActive = true,
                 CreatedAt = now
             });
+            var administratorRoleId = Guid.NewGuid();
+            db.Roles.Add(new Role
+            {
+                InstallationId = installationId,
+                CompanyId = companyId,
+                Id = administratorRoleId,
+                Name = "Administrator",
+                NormalizedName = "ADMINISTRATOR",
+                IsSystem = true,
+                CreatedAt = now
+            });
+            db.MembershipRoles.Add(new MembershipRole
+            {
+                InstallationId = installationId,
+                CompanyId = companyId,
+                UserId = userId,
+                RoleId = administratorRoleId,
+                AssignedAt = now
+            });
+            db.RolePermissions.AddRange(MfcPermissionCodes.Catalog.Select(permission => new RolePermission
+            {
+                InstallationId = installationId,
+                CompanyId = companyId,
+                RoleId = administratorRoleId,
+                PermissionCode = permission.Code
+            }));
             db.BootstrapStates.Add(new BootstrapState
             {
                 Id = 1,

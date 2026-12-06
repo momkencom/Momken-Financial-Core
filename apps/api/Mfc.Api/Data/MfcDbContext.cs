@@ -1,3 +1,4 @@
+using Mfc.Api.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Mfc.Api.Tenancy;
@@ -18,6 +19,10 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
     public DbSet<CompanyMembership> CompanyMemberships => Set<CompanyMembership>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
     public DbSet<BootstrapState> BootstrapStates => Set<BootstrapState>();
+    public DbSet<PermissionCatalogEntry> PermissionCatalog => Set<PermissionCatalogEntry>();
+    public DbSet<Role> Roles => Set<Role>();
+    public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
+    public DbSet<MembershipRole> MembershipRoles => Set<MembershipRole>();
 
     public async Task<IDbContextTransaction> BeginScopedTransactionAsync(CancellationToken cancellationToken = default)
     {
@@ -114,6 +119,56 @@ public sealed class MfcDbContext(DbContextOptions<MfcDbContext> options, Install
             entity.HasKey(x => x.Id);
             entity.Property(x => x.SetupTokenHash).HasMaxLength(64).IsRequired();
             entity.ToTable("bootstrap_state", table => table.HasCheckConstraint("CK_bootstrap_state_singleton", "\"Id\" = 1"));
+        });
+
+        modelBuilder.Entity<PermissionCatalogEntry>(entity =>
+        {
+            entity.ToTable("permission_catalog");
+            entity.HasKey(x => x.Code);
+            entity.Property(x => x.Code).HasMaxLength(128);
+            entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Module).HasMaxLength(64).IsRequired();
+            entity.HasData(MfcPermissionCodes.Catalog.Select(permission => new PermissionCatalogEntry
+            {
+                Code = permission.Code,
+                Name = permission.Name,
+                Module = permission.Module
+            }));
+        });
+
+        modelBuilder.Entity<Role>(entity =>
+        {
+            entity.ToTable("roles");
+            entity.HasKey(x => new { x.InstallationId, x.CompanyId, x.Id });
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.NormalizedName).HasMaxLength(120).IsRequired();
+            entity.HasIndex(x => new { x.InstallationId, x.CompanyId, x.NormalizedName }).IsUnique();
+            entity.HasOne<Company>().WithMany()
+                .HasForeignKey(x => new { x.InstallationId, x.CompanyId }).OnDelete(DeleteBehavior.Restrict);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId && x.CompanyId == CurrentCompanyId);
+        });
+
+        modelBuilder.Entity<RolePermission>(entity =>
+        {
+            entity.ToTable("role_permissions");
+            entity.HasKey(x => new { x.InstallationId, x.CompanyId, x.RoleId, x.PermissionCode });
+            entity.Property(x => x.PermissionCode).HasMaxLength(128);
+            entity.HasOne<Role>().WithMany()
+                .HasForeignKey(x => new { x.InstallationId, x.CompanyId, x.RoleId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<PermissionCatalogEntry>().WithMany()
+                .HasForeignKey(x => x.PermissionCode).OnDelete(DeleteBehavior.Restrict);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId && x.CompanyId == CurrentCompanyId);
+        });
+
+        modelBuilder.Entity<MembershipRole>(entity =>
+        {
+            entity.ToTable("membership_roles");
+            entity.HasKey(x => new { x.InstallationId, x.CompanyId, x.UserId, x.RoleId });
+            entity.HasOne<Role>().WithMany()
+                .HasForeignKey(x => new { x.InstallationId, x.CompanyId, x.RoleId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<CompanyMembership>().WithMany()
+                .HasForeignKey(x => new { x.InstallationId, x.CompanyId, x.UserId }).OnDelete(DeleteBehavior.Cascade);
+            entity.HasQueryFilter(x => x.InstallationId == CurrentInstallationId && x.CompanyId == CurrentCompanyId);
         });
 
         modelBuilder.Entity<UserSession>(entity =>

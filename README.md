@@ -25,6 +25,7 @@ This repository is the implementation workspace for MFC-PLAN-01 (Platform Founda
 - [Infrastructure](docs/operations/infrastructure.md)
 - [Foundation acceptance](docs/operations/foundation-acceptance.md)
 - [Secure first-install bootstrap](docs/operations/initial-bootstrap.md)
+- [Role-based access control](docs/security/rbac.md)
 - [Architecture decisions](docs/decisions/)
 
 ## Local development
