@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 
@@ -22,7 +22,7 @@ const PERMISSIONS = [
 
 @Injectable()
 export class BootstrapService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(@Inject(DatabaseService) private readonly database: DatabaseService) {}
 
   async provision(token: string, input: BootstrapInput): Promise<{ installationId: string; companyId: string; administratorUserId: string }> {
     this.assertToken(token);

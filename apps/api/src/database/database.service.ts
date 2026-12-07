@@ -50,6 +50,41 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async onModuleInit() { if (this.pool) await this.pool.query('SELECT 1'); }
+  async onModuleInit() {
+    if (this.pool) await this.pool.query('SELECT 1');
+    if (this.sqlite) {
+      await this.sqlite.execute('SELECT 1');
+      await this.ensureSqliteTables();
+    }
+  }
+
+  private async ensureSqliteTables(): Promise<void> {
+    if (!this.sqlite) return;
+    try {
+      const check = await this.sqlite.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='installations'");
+      if (check.rows && check.rows.length > 0) return;
+
+      const { readFileSync, existsSync } = await import('node:fs');
+      const possiblePaths = [
+        resolve(process.cwd(), 'drizzle/sqlite/0000_even_black_bolt.sql'),
+        resolve(process.cwd(), 'apps/api/drizzle/sqlite/0000_even_black_bolt.sql'),
+        resolve(__dirname, '../../drizzle/sqlite/0000_even_black_bolt.sql'),
+      ];
+      const migrationPath = possiblePaths.find((p) => existsSync(p));
+      if (migrationPath) {
+        const sqlContent = readFileSync(migrationPath, 'utf-8');
+        const statements = sqlContent.split('--> statement-breakpoint');
+        for (const statement of statements) {
+          const trimmed = statement.trim();
+          if (trimmed) {
+            await this.sqlite.execute(trimmed);
+          }
+        }
+      }
+    } catch (error) {
+      console.warn('[DatabaseService] Auto-init SQLite tables skipped or failed:', error);
+    }
+  }
+
   async onModuleDestroy() { await this.pool?.end(); this.sqlite?.close(); }
 }

@@ -1,0 +1,15 @@
+{
+  "name": "momken-financial-core",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@momken-financial-core/api",
+    "build": "npm run build --workspace=@momken-financial-core/api",
+    "start": "npm run start --workspace=@momken-financial-core/api",
+    "lint": "npm run lint --workspace=@momken-financial-core/api",
+    "test": "npm run test --workspace=@momken-financial-core/api"
+  }
+}
