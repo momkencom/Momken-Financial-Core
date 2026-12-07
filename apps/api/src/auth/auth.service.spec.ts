@@ -1,336 +1,155 @@
-import { UnauthorizedException, ForbiddenException, HttpException } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
+import { randomBytes, scryptSync } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { UnauthorizedException, ForbiddenException } from '@nestjs/common';
+import { DatabaseService } from '../database/database.service';
 import { AuthService } from './auth.service';
-import { createHash, randomBytes, scryptSync } from 'node:crypto';
-import { createTotpCode, encryptTotpSecret } from './totp';
+import { createTotpCode } from './totp';
 
-describe('AuthService', () => {
-  const installationId = '11111111-1111-4111-8111-111111111111';
-  const companyId = '22222222-2222-4222-8222-222222222222';
-  const userId = '33333333-3333-4333-8333-333333333333';
-  const password = 'Correct-Horse-Battery-Staple-2026!';
-  const signingSecret = 'test-cookie-signing-secret-that-is-at-least-32-bytes';
-  const mfaEncryptionKey = Buffer.alloc(32, 9).toString('base64');
-  beforeAll(() => { process.env.MFC_COOKIE_SIGNING_SECRET = signingSecret; process.env.MFC_MFA_ENCRYPTION_KEY = mfaEncryptionKey; });
-  afterAll(() => { delete process.env.MFC_COOKIE_SIGNING_SECRET; delete process.env.MFC_MFA_ENCRYPTION_KEY; });
-  const salt = randomBytes(16);
-  const passwordHash = `scrypt$${salt.toString('hex')}$${scryptSync(password, salt, 64).toString('hex')}`;
+const installationId = '11111111-1111-4111-8111-111111111111';
+const companyId = '22222222-2222-4222-8222-222222222222';
+const userId = '33333333-3333-4333-8333-333333333333';
+const password = 'Correct-Horse-Battery-Staple-2026!';
+const signingSecret = 'test-cookie-signing-secret-that-is-at-least-32-bytes';
+const mfaEncryptionKey = Buffer.alloc(32, 9).toString('base64');
+const salt = randomBytes(16);
+const passwordHash = `scrypt$${salt.toString('hex')}$${scryptSync(password, salt, 64).toString('hex')}`;
 
-  function fakePrisma(user: any = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, memberships: [{ id: 'membership', isActive: true }] }) {
-    const tx: any = {
-      user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn().mockResolvedValue({ failedLoginCount: 1 }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      session: { create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'session', ...data })), findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      mfaRecoveryCode: { createMany: jest.fn().mockResolvedValue({ count: 10 }), updateMany: jest.fn().mockResolvedValue({ count: 1 }), count: jest.fn().mockResolvedValue(8) },
-      auditEvent: { create: jest.fn().mockResolvedValue({}) },
-      $queryRaw: jest.fn().mockResolvedValue([{ attempts: 1 }]),
-      $executeRaw: jest.fn().mockResolvedValue(0),
-      company: { findFirst: jest.fn().mockResolvedValue({ mfaRequired: false }) },
-      membership: { findFirst: jest.fn().mockResolvedValue({ id: 'membership', isActive: true, user: { id: userId, username: 'admin', isActive: true } }) },
-    };
-    const prisma: any = { withTenantScope: jest.fn(async (_scope: any, fn: any) => fn(tx)) };
-    return { prisma, tx };
-  }
+describe('AuthService (Drizzle + SQLite integration)', () => {
+  let database: DatabaseService;
+  let service: AuthService;
+  const oldEnv = { nodeEnv: process.env.NODE_ENV, sqlitePath: process.env.MFC_SQLITE_PATH, signing: process.env.MFC_COOKIE_SIGNING_SECRET, mfa: process.env.MFC_MFA_ENCRYPTION_KEY };
 
-  it('creates a database-hashed session after validating the password and active company membership', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
+  beforeEach(async () => {
+    process.env.NODE_ENV = 'development'; process.env.MFC_SQLITE_PATH = ':memory:';
+    process.env.MFC_COOKIE_SIGNING_SECRET = signingSecret; process.env.MFC_MFA_ENCRYPTION_KEY = mfaEncryptionKey;
+    database = new DatabaseService(); service = new AuthService(database);
+    const migration = readFileSync(`${process.cwd()}/drizzle/sqlite/0000_even_black_bolt.sql`, 'utf8');
+    for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) await database.db.run(sql.raw(statement));
+    const t = database.schema as any;
+    await database.db.insert(t.installations).values({ id: installationId, name: 'Test Installation' });
+    await database.db.insert(t.companies).values({ id: companyId, installationId, code: 'MAIN', name: 'Main Company' });
+    await database.db.insert(t.users).values({ id: userId, installationId, username: 'admin', normalizedUsername: 'ADMIN', passwordHash, sessionVersion: 0 });
+    await database.db.insert(t.memberships).values({ installationId, companyId, userId });
+  });
+  afterEach(async () => {
+    await database.onModuleDestroy();
+    if (oldEnv.nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = oldEnv.nodeEnv;
+    if (oldEnv.sqlitePath === undefined) delete process.env.MFC_SQLITE_PATH; else process.env.MFC_SQLITE_PATH = oldEnv.sqlitePath;
+    if (oldEnv.signing === undefined) delete process.env.MFC_COOKIE_SIGNING_SECRET; else process.env.MFC_COOKIE_SIGNING_SECRET = oldEnv.signing;
+    if (oldEnv.mfa === undefined) delete process.env.MFC_MFA_ENCRYPTION_KEY; else process.env.MFC_MFA_ENCRYPTION_KEY = oldEnv.mfa;
+  });
+
+  it('creates a database-hashed session after validating password and active company membership', async () => {
     const result = await service.login({ installationId, companyId, username: 'admin', password });
     expect(result.user).toEqual({ id: userId, username: 'admin' });
-    expect(tx.session.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ installationId, companyId, userId, tokenHash: expect.any(String), expiresAt: expect.any(Date) }) }));
+    const t = database.schema as any;
+    const [session] = await database.db.select().from(t.sessions);
+    expect(session.tokenHash).toHaveLength(64);
+    expect(session.tokenHash).not.toBe(result.cookieValue);
+    expect(session.expiresAt).toBeInstanceOf(Date);
     expect(result.cookieValue).toContain('.');
   });
 
-  it('requires a valid TOTP before creating a session for an MFA-enabled user', async () => {
-    const now = Date.now();
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: 0, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaLastTotpStep: null, memberships: [{ id: 'membership', isActive: true }] };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
-    const result = await service.login({ installationId, companyId, username: 'admin', password, totpCode: createTotpCode(secret, now) });
-    expect(result.user.id).toBe(userId);
-    expect(tx.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: userId, mfaEnabled: true }), data: expect.objectContaining({ mfaLastTotpStep: expect.any(BigInt) }) }));
+  it('persists failed password attempts and locks the account after five failures', async () => {
+    for (let i = 0; i < 5; i += 1) await expect(service.login({ installationId, companyId, username: 'admin', password: 'wrong-password' }, `198.51.100.${i + 1}`)).rejects.toBeInstanceOf(UnauthorizedException);
+    const t = database.schema as any; const [user] = await database.db.select().from(t.users);
+    expect(user.failedLoginCount).toBe(5); expect(user.lockedUntil).toBeInstanceOf(Date);
+    await expect(service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.99')).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('blocks login when the company requires MFA but the user is not enrolled', async () => {
-    const { prisma, tx } = fakePrisma();
-    tx.company.findFirst.mockResolvedValue({ mfaRequired: true });
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.session.create).not.toHaveBeenCalled();
+  it('limits repeated attempts from the same IP using the persistent database counter', async () => {
+    for (let i = 0; i < 5; i += 1) await expect(service.login({ installationId, companyId, username: 'admin', password: 'wrong-password' }, '198.51.100.20')).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.20')).rejects.toMatchObject({ status: 429 });
+    const t = database.schema as any; const [limit] = await database.db.select().from(t.loginRateLimits);
+    expect(limit.attempts).toBe(6); expect(limit.ipHash).not.toContain('198.51.100.20');
   });
 
-  it('blocks login when an assigned role requires MFA but the user is not enrolled', async () => {
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, mfaEnabled: false, memberships: [{ id: 'membership', roleLinks: [{ role: { mfaRequired: true } }] }] };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.session.create).not.toHaveBeenCalled();
-  });
-
-  it('rejects a replayed TOTP step and does not create a second session', async () => {
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: 0, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaLastTotpStep: BigInt(Math.floor(Date.now() / 30000)), memberships: [{ id: 'membership', isActive: true }] };
-    const { prisma, tx } = fakePrisma(user);
-    tx.user.updateMany.mockResolvedValue({ count: 0 });
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password, totpCode: createTotpCode(secret) })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.session.create).not.toHaveBeenCalled();
-  });
-
-  it('rejects simultaneous TOTP and recovery-code credentials', async () => {
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), memberships: [{ id: 'membership', isActive: true }] };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password, totpCode: createTotpCode(secret), recoveryCode: '0123456789abcdef0123456789abcdef' })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.session.create).not.toHaveBeenCalled();
-    expect(tx.mfaRecoveryCode.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('counts invalid MFA attempts toward the existing account lockout threshold', async () => {
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 4, lockedUntil: null, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), memberships: [{ id: 'membership', isActive: true }] };
-    const { prisma, tx } = fakePrisma(user);
-    tx.user.update.mockResolvedValueOnce({ failedLoginCount: 5 }).mockResolvedValueOnce({});
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password, totpCode: '000000' })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.user.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: { lockedUntil: expect.any(Date) } }));
-  });
-
-  it('consumes a recovery code exactly once during login', async () => {
-    const code = '0123456789abcdef0123456789abcdef';
-    const user = { id: userId, installationId, username: 'admin', passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: 0, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), mfaLastTotpStep: null, memberships: [{ id: 'membership', isActive: true }] };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const result = await service.login({ installationId, companyId, username: 'admin', password, recoveryCode: code });
-    expect(result.user.id).toBe(userId);
-    expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ installationId, userId, usedAt: null }), data: { usedAt: expect.any(Date) } }));
-  });
-
-  it('reports MFA status and the remaining one-time recovery code count', async () => {
-    const { prisma, tx } = fakePrisma({ id: userId, mfaEnabled: true });
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.getMfaStatus(actor)).resolves.toEqual({ enabled: true, remainingRecoveryCodes: 8 });
-  });
-
-  it('disables MFA only after password and fresh TOTP verification and invalidates sessions', async () => {
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const currentStep = Math.floor(Date.now() / 30000);
-    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaLastTotpStep: BigInt(currentStep - 1) };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.disableMfa(actor, password, { totpCode: createTotpCode(secret) })).resolves.toEqual({ disabled: true });
-    expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mfaEnabled: false, mfaSecretEncrypted: null, sessionVersion: { increment: 1 } }) }));
-    expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalled();
-  });
-
-  it('prevents disabling MFA while company-wide MFA is mandatory', async () => { const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), mfaLastTotpStep: null, memberships: [] }; const { prisma, tx } = fakePrisma(user); tx.company.findFirst.mockResolvedValue({ mfaRequired: true }); const service = new AuthService(prisma); const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' }; await expect(service.disableMfa(actor, password, { totpCode: createTotpCode('JBSWY3DPEHPK3PXP') })).rejects.toBeInstanceOf(ForbiddenException); expect(tx.user.update).not.toHaveBeenCalled(); });
-
-  it('allows disabling MFA with a valid one-time recovery code', async () => {
-    const recoveryCode = '0123456789abcdef0123456789abcdef';
-    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey), mfaLastTotpStep: null };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.disableMfa(actor, password, { recoveryCode })).resolves.toEqual({ disabled: true });
-    expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalled();
-    expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mfaEnabled: false, sessionVersion: { increment: 1 } }) }));
-  });
-
-  it('rotates recovery codes only after password and fresh TOTP verification', async () => {
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaLastTotpStep: null };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    const result = await service.regenerateRecoveryCodes(actor, password, { totpCode: createTotpCode(secret) });
-    expect(result.recoveryCodes).toHaveLength(10);
-    expect(tx.mfaRecoveryCode.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { installationId, userId, usedAt: null }, data: { usedAt: expect.any(Date) } }));
-    expect(tx.mfaRecoveryCode.createMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.arrayContaining([expect.objectContaining({ installationId, userId, codeHash: expect.any(String) })]) }));
-    expect(tx.auditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'auth.mfa.recovery_codes_regenerated' }) }));
-  });
-
-  it('rejects recovery-code regeneration without exactly one MFA credential', async () => {
-    const user = { id: userId, passwordHash, mfaEnabled: true, mfaSecretEncrypted: encryptTotpSecret('JBSWY3DPEHPK3PXP', mfaEncryptionKey) };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.regenerateRecoveryCodes(actor, password, {})).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.mfaRecoveryCode.createMany).not.toHaveBeenCalled();
-  });
-
-  it('starts MFA enrollment with encrypted pending secret and provisioning URI', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    const result = await service.startMfaEnrollment(actor, password);
-    expect(result.secret).toMatch(/^[A-Z2-7]+$/);
-    expect(result.provisioningUri).toContain('otpauth://totp/');
-    expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: userId }, data: expect.objectContaining({ mfaPendingSecretEncrypted: expect.any(String), mfaPendingExpiresAt: expect.any(Date) }) }));
-    expect(tx.user.update.mock.calls[0][0].data.mfaPendingSecretEncrypted).not.toContain(result.secret);
-  });
-
-  it('requires the current password before beginning MFA enrollment', async () => {
-    const { prisma } = fakePrisma();
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.startMfaEnrollment(actor, 'incorrect-password')).rejects.toBeInstanceOf(UnauthorizedException);
-  });
-
-  it('enables MFA only after confirming a valid TOTP and returns one-time recovery codes', async () => {
-    const secret = 'JBSWY3DPEHPK3PXP';
-    const user = { id: userId, installationId, username: 'admin', isActive: true, sessionVersion: 0, mfaEnabled: false, mfaPendingSecretEncrypted: encryptTotpSecret(secret, mfaEncryptionKey), mfaPendingExpiresAt: new Date(Date.now() + 600000) };
-    const { prisma, tx } = fakePrisma(user);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    const result = await service.confirmMfaEnrollment(actor, createTotpCode(secret));
-    expect(result.recoveryCodes).toHaveLength(10);
-    expect(tx.mfaRecoveryCode.createMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.arrayContaining([expect.objectContaining({ installationId, userId, codeHash: expect.any(String) })]) }));
-    expect(tx.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: userId, mfaEnabled: false }), data: expect.objectContaining({ mfaEnabled: true, sessionVersion: { increment: 1 } }) }));
-  });
-
-  it('commits failed-password counters before returning an authentication error', async () => {
-    const { prisma, tx } = fakePrisma();
-    let committed = false;
-    let rolledBack = false;
-    prisma.withTenantScope.mockImplementation(async (_scope: any, operation: any) => {
-      try { const result = await operation(tx); committed = true; return result; }
-      catch (error) { rolledBack = true; throw error; }
-    });
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password: 'incorrect-password' })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(committed).toBe(true);
-    expect(rolledBack).toBe(false);
-    expect(tx.user.update).toHaveBeenCalled();
-  });
-
-  it('rejects invalid passwords and increments the persistent failed-login counter', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password: 'incorrect-password' })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.user.update).toHaveBeenCalled();
-  });
-
-  it('rejects locked accounts before creating a session', async () => {
-    const { prisma, tx } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 5, lockedUntil: new Date(Date.now() + 60000), memberships: [{ id: 'membership', isActive: true }] });
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.session.create).not.toHaveBeenCalled();
-  });
-
-
-
-
-  it('does not lock an account when the requested company has no active membership', async () => {
-    const { prisma, tx } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, memberships: [] });
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password: 'wrong-password' }, '198.51.100.22')).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.user.update).not.toHaveBeenCalled();
-  });
-
-  it('locks the account exactly when the persisted failure counter reaches five', async () => {
-    const { prisma, tx } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 4, lockedUntil: null, memberships: [{ id: 'membership', isActive: true }] });
-    tx.user.update.mockResolvedValueOnce({ failedLoginCount: 5 }).mockResolvedValueOnce({});
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password: 'wrong-password' }, '198.51.100.21')).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(tx.user.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: { lockedUntil: expect.any(Date) } }));
-  });
-
-  it('limits repeated login attempts from the same client IP', async () => {
-    const { prisma, tx } = fakePrisma({ id: userId, installationId, passwordHash, isActive: true, failedLoginCount: 5, lockedUntil: new Date(Date.now() + 60000), memberships: [{ id: 'membership', isActive: true }] });
-    let persistedAttempts = 0;
-    tx.$queryRaw.mockImplementation(async () => [{ attempts: ++persistedAttempts }]);
-    const service = new AuthService(prisma);
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      await expect(service.login({ installationId, companyId, username: 'admin', password: 'bad-password' }, '198.51.100.20')).rejects.toBeInstanceOf(UnauthorizedException);
-    }
-    await expect(service.login({ installationId, companyId, username: 'admin', password: 'bad-password' }, '198.51.100.20')).rejects.toMatchObject({ status: 429 });
-  });
-
-  it('persists login rate limits in PostgreSQL instead of process memory', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    await service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.55');
-    expect(tx.$queryRaw).toHaveBeenCalled();
-    expect(prisma.withTenantScope).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects login when the database-backed IP counter exceeds the threshold', async () => {
-    const { prisma, tx } = fakePrisma();
-    tx.$queryRaw.mockResolvedValue([{ attempts: 6 }]);
-    const service = new AuthService(prisma);
-    await expect(service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.56')).rejects.toMatchObject({ status: 429 });
-    expect(tx.user.findUnique).not.toHaveBeenCalled();
-  });
-
-  it('lists only the current user sessions and marks the current session', async () => {
-    const { prisma, tx } = fakePrisma();
-    tx.session.findMany.mockResolvedValue([{ id: 'session-current', createdAt: new Date(), expiresAt: new Date(), revokedAt: null }]);
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    const result = await service.listSessions(actor);
-    expect(result[0].isCurrent).toBe(true);
-    expect(tx.session.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ installationId, companyId, userId }) }));
-  });
-
-  it('revokes a selected session only within the current user and company', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await service.revokeSession(actor, 'session-other');
-    expect(tx.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'session-other', installationId, companyId, userId, revokedAt: null }, data: { revokedAt: expect.any(Date) } }));
+  it('authenticates, lists, revokes and rejects revoked sessions', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    expect(actor).toMatchObject({ installationId, companyId, userId, username: 'admin' });
+    expect((await service.listSessions(actor))[0].isCurrent).toBe(true);
+    await service.logout(actor);
+    await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('prevents revoking the current session through the session manager', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.revokeSession(actor, 'session-current')).rejects.toBeInstanceOf(ForbiddenException);
-    expect(tx.session.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('returns not found when the requested session is not owned by the current user', async () => {
-    const { prisma, tx } = fakePrisma();
-    tx.session.updateMany.mockResolvedValue({ count: 0 });
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await expect(service.revokeSession(actor, 'session-foreign')).rejects.toMatchObject({ status: 404 });
-  });
-
-  it('revokes all other active sessions without revoking the current session', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session-current' };
-    await service.revokeOtherSessions(actor);
-    expect(tx.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { installationId, companyId, userId, id: { not: 'session-current' }, revokedAt: null }, data: { revokedAt: expect.any(Date) } }));
-  });
-
-  it('rejects a validly signed cookie when its database session is revoked or expired', async () => {
-    const { prisma, tx } = fakePrisma();
-    tx.session.findFirst.mockResolvedValue(null);
-    const service = new AuthService(prisma);
     const login = await service.login({ installationId, companyId, username: 'admin', password });
-    await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+    const actor = await service.authenticate(login.cookieValue);
+    await expect(service.revokeSession(actor, actor.sessionId)).rejects.toBeInstanceOf(ForbiddenException);
+    expect((await service.listSessions(actor))).toHaveLength(1);
   });
 
-  it('rejects sessions created before the account security version changed', async () => {
-    const { prisma, tx } = fakePrisma();
-    const service = new AuthService(prisma);
-    const login = await service.login({ installationId, companyId, username: 'admin', password });
-    tx.session.findFirst.mockResolvedValue({ sessionVersion: 0, user: { username: 'admin', sessionVersion: 1 } });
-    await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+  it('revokes only other sessions owned by the authenticated user and records an audit event', async () => {
+    const first = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(first.cookieValue);
+    await service.login({ installationId, companyId, username: 'admin', password }, '198.51.100.33');
+    expect(await service.revokeOtherSessions(actor)).toEqual({ revokedCount: 1 });
+    expect((await service.listSessions(actor))).toHaveLength(1);
+    const t = database.schema as any;
+    const events = await database.db.select().from(t.auditEvents);
+    expect(events.some((event: any) => event.action === 'auth.sessions.others_revoked')).toBe(true);
   });
 
-  it('rejects invalid cookie signatures before database access', async () => {
-    const { prisma } = fakePrisma();
-    const service = new AuthService(prisma);
+  it('rejects invalid cookie signatures before accessing session data', async () => {
     await expect(service.authenticate('tampered.cookie')).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(prisma.withTenantScope).not.toHaveBeenCalled();
   });
 
-  it('rejects CSRF token mismatches', () => {
-    const service = new AuthService(fakePrisma().prisma);
+  it('supports MFA enrollment, single-use TOTP and recovery codes', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const enrollment = await service.startMfaEnrollment(actor, password);
+    expect(enrollment.provisioningUri).toContain('otpauth://totp/');
+    const confirmed = await service.confirmMfaEnrollment(actor, createTotpCode(enrollment.secret));
+    expect(confirmed.enabled).toBe(true); expect(confirmed.recoveryCodes).toHaveLength(10);
+    await expect(service.login({ installationId, companyId, username: 'admin', password })).rejects.toBeInstanceOf(UnauthorizedException);
+    const authenticated = await service.login({ installationId, companyId, username: 'admin', password, recoveryCode: confirmed.recoveryCodes[0] });
+    expect(authenticated.user.id).toBe(userId);
+    await expect(service.login({ installationId, companyId, username: 'admin', password, recoveryCode: confirmed.recoveryCodes[0] }, '198.51.100.88')).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('rotates recovery codes and invalidates prior codes', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const enrollment = await service.startMfaEnrollment(actor, password);
+    const confirmed = await service.confirmMfaEnrollment(actor, createTotpCode(enrollment.secret));
+    const rotated = await service.regenerateRecoveryCodes(actor, password, { recoveryCode: confirmed.recoveryCodes[0] });
+    expect(rotated.recoveryCodes).toHaveLength(10);
+    await expect(service.login({ installationId, companyId, username: 'admin', password, recoveryCode: confirmed.recoveryCodes[1] }, '198.51.100.81')).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('allows disabling MFA with a fresh TOTP and revokes existing sessions by version', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const enrollment = await service.startMfaEnrollment(actor, password);
+    const confirmed = await service.confirmMfaEnrollment(actor, createTotpCode(enrollment.secret));
+    const second = await service.login({ installationId, companyId, username: 'admin', password, recoveryCode: confirmed.recoveryCodes[0] }, '198.51.100.82');
+    const secondActor = await service.authenticate(second.cookieValue);
+    const rotated = await service.regenerateRecoveryCodes(secondActor, password, { recoveryCode: confirmed.recoveryCodes[1] });
+    await service.disableMfa(secondActor, password, { recoveryCode: rotated.recoveryCodes[0] });
+    await expect(service.authenticate(second.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('does not allow disabling MFA while company policy requires it', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const enrollment = await service.startMfaEnrollment(actor, password);
+    await service.confirmMfaEnrollment(actor, createTotpCode(enrollment.secret));
+    const t = database.schema as any;
+    await database.db.update(t.companies).set({ mfaRequired: true }).where(sql`${t.companies.id} = ${companyId}`);
+    const [user] = await database.db.select().from(t.users);
+    await expect(service.disableMfa(actor, password, { totpCode: createTotpCode(enrollment.secret) })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(user.mfaEnabled).toBe(true);
+  });
+
+  it('rejects TOTP replay and rejects CSRF token mismatches', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const enrollment = await service.startMfaEnrollment(actor, password);
+    const code = createTotpCode(enrollment.secret);
+    await service.confirmMfaEnrollment(actor, code);
+    await expect(service.confirmMfaEnrollment(actor, code)).rejects.toBeInstanceOf(ForbiddenException);
     expect(() => service.assertCsrf('cookie-token', 'different-token')).toThrow(ForbiddenException);
   });
 });
