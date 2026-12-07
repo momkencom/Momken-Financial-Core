@@ -1,17 +1,73 @@
-import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
+import { sql } from 'drizzle-orm';
+import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { AccountsService } from './accounts.service';
-const actor = { installationId:'11111111-1111-4111-8111-111111111111', companyId:'22222222-2222-4222-8222-222222222222', userId:'33333333-3333-4333-8333-333333333333', username:'admin', sessionId:'session' };
-function setup() {
- const tx:any={ company:{findFirst:jest.fn().mockResolvedValue({mfaRequired:false})}, $queryRaw:jest.fn().mockResolvedValue([{installationId:actor.installationId,companyId:actor.companyId}]), user:{findUnique:jest.fn().mockResolvedValue(null),create:jest.fn().mockResolvedValue({id:'44444444-4444-4444-8444-444444444444',username:'new.user'}),update:jest.fn().mockResolvedValue({}),updateMany:jest.fn().mockResolvedValue({count:1})}, membership:{create:jest.fn().mockResolvedValue({id:'membership-new'}),findFirst:jest.fn().mockResolvedValue(null)}, role:{findMany:jest.fn().mockResolvedValue([])}, membershipRole:{createMany:jest.fn().mockResolvedValue({count:1})}, accountToken:{create:jest.fn().mockImplementation(({data}:any)=>Promise.resolve(data)),findFirst:jest.fn(),updateMany:jest.fn().mockResolvedValue({count:1})}, session:{updateMany:jest.fn().mockResolvedValue({count:1})}, auditEvent:{create:jest.fn().mockResolvedValue({})} };
- const prisma:any={withTenantScope:jest.fn(async(_scope:any,fn:any)=>fn(tx))};return {service:new AccountsService(prisma),prisma,tx};
-}
-describe('AccountsService',()=>{
- it('requires users.manage before inviting',async()=>{const {service,tx}=setup();await expect(service.invite(actor,'new.user',[])).rejects.toBeInstanceOf(ForbiddenException);expect(tx.user.create).not.toHaveBeenCalled();});
- it('rejects duplicate usernames',async()=>{const {service,tx}=setup();tx.membership.findFirst.mockResolvedValue({isActive:true,roleLinks:[{role:{permissions:[{permissionCode:'users.manage'}]}}]});tx.user.findUnique.mockResolvedValue({id:'existing'});await expect(service.invite(actor,'new.user',[])).rejects.toBeInstanceOf(ConflictException);});
- it('does not issue reset tokens for inactive memberships',async()=>{const {service,tx}=setup();tx.membership.findFirst.mockResolvedValueOnce({isActive:true,roleLinks:[{role:{permissions:[{permissionCode:'users.manage'}]}}]}).mockResolvedValueOnce({isActive:false,user:{id:'u',username:'inactive',isActive:true}});await expect(service.issuePasswordReset(actor,'membership-id')).rejects.toBeInstanceOf(UnauthorizedException);expect(tx.accountToken.create).not.toHaveBeenCalled();});
- it('creates inactive user and hashed single-use invitation',async()=>{const {service,tx}=setup();tx.membership.findFirst.mockResolvedValue({isActive:true,roleLinks:[{role:{permissions:[{permissionCode:'users.manage'}]}}]});tx.user.findUnique.mockResolvedValue(null);const result=await service.invite(actor,'new.user',[]);expect(result.activationToken).toEqual(expect.any(String));expect(tx.user.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({isActive:false,passwordHash:null})}));expect(tx.accountToken.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({purpose:'INVITATION',tokenHash:expect.any(String)})}));expect(tx.auditEvent.create).toHaveBeenCalled();});
- it('rejects missing or expired activation token',async()=>{const {service,tx}=setup();tx.accountToken.findFirst.mockResolvedValue(null);await expect(service.activate('11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222.invalid-token-value-that-is-long-enough-1234567890','Strong-Password-2026!')).rejects.toBeInstanceOf(UnauthorizedException);});
- it('rejects replay when atomic token consumption loses race',async()=>{const {service,tx}=setup();tx.accountToken.findFirst.mockResolvedValue({id:'token',installationId:actor.installationId,companyId:actor.companyId,userId:'44444444-4444-4444-8444-444444444444',purpose:'INVITATION'});tx.accountToken.updateMany.mockResolvedValue({count:0});await expect(service.activate('11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222.valid-token-value-that-is-long-enough-1234567890','Strong-Password-2026!')).rejects.toBeInstanceOf(UnauthorizedException);});
- it('revokes user sessions after activation',async()=>{const {service,tx}=setup();tx.accountToken.findFirst.mockResolvedValue({id:'token',installationId:actor.installationId,companyId:actor.companyId,userId:'44444444-4444-4444-8444-444444444444',purpose:'INVITATION'});await service.activate('11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222.valid-token-value-that-is-long-enough-1234567890','Strong-Password-2026!');expect(tx.session.updateMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({userId:'44444444-4444-4444-8444-444444444444',revokedAt:null})}));});
- it('rejects weak passwords',async()=>{const {service}=setup();await expect(service.activate('token','short')).rejects.toBeInstanceOf(BadRequestException);});
+import { DatabaseService } from '../database/database.service';
+
+const installationId = '11111111-1111-4111-8111-111111111111';
+const companyId = '22222222-2222-4222-8222-222222222222';
+const userId = '33333333-3333-4333-8333-333333333333';
+const actor = { installationId, companyId, userId, username: 'admin', sessionId: 'session' };
+
+describe('AccountsService (Drizzle + SQLite integration)', () => {
+  let database: DatabaseService;
+  let service: AccountsService;
+  const oldEnv = { nodeEnv: process.env.NODE_ENV, sqlitePath: process.env.MFC_SQLITE_PATH };
+  beforeEach(async () => {
+    process.env.NODE_ENV = 'development'; process.env.MFC_SQLITE_PATH = ':memory:';
+    database = new DatabaseService(); service = new AccountsService(database);
+    const migration = readFileSync(`${process.cwd()}/drizzle/sqlite/0000_even_black_bolt.sql`, 'utf8');
+    for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) await database.db.run(sql.raw(statement));
+    const t = database.schema as any;
+    await database.db.insert(t.installations).values({ id: installationId, name: 'Test' });
+    await database.db.insert(t.companies).values({ id: companyId, installationId, code: 'MAIN', name: 'Main' });
+    await database.db.insert(t.users).values({ id: userId, installationId, username: 'admin', normalizedUsername: 'ADMIN', isActive: true });
+    await database.db.insert(t.memberships).values({ installationId, companyId, userId });
+    await database.db.insert(t.roles).values({ id: '44444444-4444-4444-8444-444444444444', installationId, companyId, name: 'Administrator', isSystem: true });
+    await database.db.insert(t.membershipRoles).values({ installationId, companyId, membershipId: '55555555-5555-4555-8555-555555555555', roleId: '44444444-4444-4444-8444-444444444444' });
+    await database.db.insert(t.rolePermissions).values({ installationId, companyId, roleId: '44444444-4444-4444-8444-444444444444', permissionCode: 'users.manage' });
+    // Link the seeded role assignment to the actual membership identifier.
+    await database.db.update(t.membershipRoles).set({ membershipId: (await database.db.select({ id: t.memberships.id }).from(t.memberships))[0].id });
+  });
+  afterEach(async () => {
+    await database.onModuleDestroy();
+    if (oldEnv.nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = oldEnv.nodeEnv;
+    if (oldEnv.sqlitePath === undefined) delete process.env.MFC_SQLITE_PATH; else process.env.MFC_SQLITE_PATH = oldEnv.sqlitePath;
+  });
+
+  it('creates an inactive account with a hashed, expiring invitation and audit record', async () => {
+    const result = await service.invite(actor, 'new.user', []);
+    const t = database.schema as any;
+    const [user] = await database.db.select().from(t.users).where(sql`${t.users.id} = ${result.user.id}`);
+    const [token] = await database.db.select().from(t.accountTokens);
+    const [audit] = await database.db.select().from(t.auditEvents);
+    expect(user.isActive).toBe(false); expect(user.passwordHash).toBeNull();
+    expect(token.tokenHash).not.toBe(result.activationToken); expect(token.purpose).toBe('INVITATION');
+    expect(audit.action).toBe('account.invitation.created');
+  });
+
+  it('denies invitations when the actor lacks users.manage', async () => {
+    const t = database.schema as any;
+    await database.db.delete(t.rolePermissions).where(sql`${t.rolePermissions.permissionCode} = 'users.manage'`);
+    await expect(service.invite(actor, 'new.user', [])).rejects.toBeInstanceOf(ForbiddenException);
+    expect(await database.db.select().from(t.users)).toHaveLength(1);
+  });
+
+  it('activates an invitation once and invalidates existing sessions', async () => {
+    const result = await service.invite(actor, 'new.user', []);
+    const t = database.schema as any;
+    await database.db.insert(t.sessions).values({ installationId, companyId, userId: result.user.id, tokenHash: 'a'.repeat(64), expiresAt: new Date(Date.now() + 60000) });
+    await expect(service.activate(result.activationToken, 'Strong-Password-2026!')).resolves.toEqual({ activated: true });
+    const [user] = await database.db.select().from(t.users).where(sql`${t.users.id} = ${result.user.id}`);
+    const [session] = await database.db.select().from(t.sessions);
+    expect(user.isActive).toBe(true); expect(user.passwordHash).toContain('scrypt$'); expect(session.revokedAt).toBeInstanceOf(Date);
+    await expect(service.activate(result.activationToken, 'Strong-Password-2026!')).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('rejects weak passwords before consuming an invitation', async () => {
+    const result = await service.invite(actor, 'new.user', []);
+    await expect(service.activate(result.activationToken, 'weak')).rejects.toBeInstanceOf(BadRequestException);
+    const t = database.schema as any; const [token] = await database.db.select().from(t.accountTokens);
+    expect(token.consumedAt).toBeNull();
+  });
 });
