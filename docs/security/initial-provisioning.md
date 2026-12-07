@@ -4,7 +4,7 @@ Initial provisioning is an offline administrative CLI operation. There is no ano
 
 ## Preconditions
 
-1. Start the PostgreSQL service and apply the checked-in Prisma migrations using the dedicated `mfc_admin` database account.
+1. Start the PostgreSQL service and apply the checked-in Drizzle PostgreSQL migrations using the dedicated `mfc_admin` database account.
 2. Run the provisioning command once from a trusted administrative shell. Set `DATABASE_URL` to the migration/admin connection (not the restricted `mfc_app` runtime connection). The CLI does not print secrets.
 3. Generate a high-entropy one-time token with `openssl rand -hex 32` and pass the exact same value as `MFC_BOOTSTRAP_TOKEN` to the CLI environment.
 4. Supply installation, company, legal-entity, branch and initial administrator fields through the `MFC_*` environment variables. The administrator password must be at least 14 characters.

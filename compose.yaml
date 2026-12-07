@@ -29,7 +29,7 @@ services:
       context: ./apps/api
       dockerfile: Dockerfile
       target: build
-    command: ["npm", "run", "prisma:migrate:deploy"]
+    command: ["npm", "run", "db:migrate:postgres"]
     environment:
       DATABASE_URL: "postgresql://mfc_admin:${MFC_DB_ADMIN_PASSWORD}@postgres:5432/mfc?schema=public"
     depends_on:

@@ -17,6 +17,7 @@ describe('Drizzle database configuration', () => {
     expect(service.dialect).toBe('sqlite');
     const rows = await service.db.all(sql`SELECT 1 AS value`);
     expect(rows[0].value).toBe(1);
+    await expect(service.ping()).resolves.toBeUndefined();
     await service.onModuleDestroy();
   });
   it('requires PostgreSQL connection string in production', () => {

@@ -1,12 +1,12 @@
-# ADR-0004: NestJS and Prisma Backend
+# ADR-0004: NestJS and Prisma Backend (Superseded)
 
-- Status: Accepted
+- Status: Superseded by ADR-0005
 - Date: 2026-12-06
 - Supersedes: ADR-0001
 
 ## Decision
 
-Use NestJS 11 with TypeScript on Node.js 22 LTS for the backend and Prisma 6 for PostgreSQL data access and migrations. Keep PostgreSQL 18 and Docker Compose. The architecture remains an on-premise modular monolith.
+Historical decision: use NestJS 11 with TypeScript on Node.js 22 LTS and Prisma 6 for PostgreSQL data access and migrations. Keep PostgreSQL 18 and Docker Compose. The architecture remains an on-premise modular monolith.
 
 ## Rationale
 
@@ -22,4 +22,4 @@ The project standardizes its backend on TypeScript, allowing shared language con
 
 ## Consequences
 
-The former .NET implementation and EF Core migrations are retired. The initial Prisma schema and migration are the new source of truth. Existing .NET tests do not transfer automatically; equivalent TypeScript and PostgreSQL integration tests are required.
+The former .NET implementation and EF Core migrations are retired. This decision was superseded by ADR-0005; Drizzle schemas and migrations are now authoritative. Existing .NET tests do not transfer automatically; equivalent TypeScript and PostgreSQL integration tests are required.

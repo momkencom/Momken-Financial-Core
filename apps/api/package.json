@@ -13,14 +13,14 @@
     "db:generate:sqlite": "drizzle-kit generate --config drizzle.config.sqlite.ts",
     "db:generate:postgres": "drizzle-kit generate --config drizzle.config.postgres.ts",
     "db:migrate:sqlite": "drizzle-kit migrate --config drizzle.config.sqlite.ts",
-    "db:migrate:postgres": "drizzle-kit migrate --config drizzle.config.postgres.ts"
+    "db:migrate:postgres": "drizzle-kit migrate --config drizzle.config.postgres.ts",
+    "db:verify:rls": "node scripts/verify-rls.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
     "@nestjs/common": "^11.2.12",
     "@nestjs/core": "^11.2.12",
     "@nestjs/platform-express": "^11.2.12",
-    "@prisma/client": "^6.19.3",
     "better-sqlite3": "^13.2.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
@@ -37,7 +37,6 @@
     "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
     "jest": "^29.7.0",
-    "prisma": "^6.19.3",
     "ts-jest": "^29.4.5",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3"

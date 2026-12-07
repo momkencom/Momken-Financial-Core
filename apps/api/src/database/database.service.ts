@@ -1,4 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/libsql';
 import { createClient, Client } from '@libsql/client';
 import { drizzle as drizzlePostgres, NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -34,12 +35,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async ping(): Promise<void> {
+    if (this.sqlite) await this.sqlite.execute('SELECT 1');
+    else await this.pool!.query('SELECT 1');
+  }
+
   async withTenantScope<T>(scope: TenantScope, operation: (tx: any) => Promise<T>): Promise<T> {
     assertTenantScope(scope);
     if (this.dialect === 'sqlite') return this.db.transaction((tx: any) => operation(tx));
     return this.db.transaction(async (tx: any) => {
-      await tx.execute({ sql: 'SELECT set_config($1, $2, true)', params: ['mfc.installation_id', scope.installationId] });
-      await tx.execute({ sql: 'SELECT set_config($1, $2, true)', params: ['mfc.company_id', scope.companyId] });
+      await tx.execute(sql`SELECT set_config('mfc.installation_id', ${scope.installationId}, true)`);
+      await tx.execute(sql`SELECT set_config('mfc.company_id', ${scope.companyId}, true)`);
       return operation(tx);
     });
   }
