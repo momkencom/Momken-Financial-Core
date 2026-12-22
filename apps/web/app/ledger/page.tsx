@@ -66,7 +66,7 @@ export default function LedgerPage() {
   const [loadingJournals, setLoadingJournals] = useState(false);
   const [journalBusy, setJournalBusy] = useState(false);
   const [journalError, setJournalError] = useState<string | null>(null);
-  const [journalDate, setJournalDate] = useState(new Date().toISOString().slice(0,10));
+  const [journalDate, setJournalDate] = useState(() => { const now = new Date(); return now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0'); });
   const [journalDescription, setJournalDescription] = useState('');
   const [debitAccountId, setDebitAccountId] = useState('');
   const [creditAccountId, setCreditAccountId] = useState('');
@@ -84,7 +84,7 @@ export default function LedgerPage() {
     const loadLedgerData = async () => {
       const [accountsResult, periodsResult, settingsResult] = await Promise.all([
         apiFetch<Array<{ id: string; code: string; name: string; accountType: AccountRow['type']; normalBalance: AccountRow['normalBalance']; allowPosting: boolean; isActive: boolean }>>('/api/ledger/accounts'),
-        apiFetch<Array<{ id: string; code: string; name: string; startDate: string; endDate: string; status: string }>>('/api/finance/periods?fiscalYear=2026'),
+        apiFetch<Array<{ id: string; code: string; name: string; startDate: string; endDate: string; status: string }>>('/api/finance/periods?fiscalYear=' + new Date().getFullYear()),
         apiFetch<{ baseCurrency: string; decimalPlaces: number; fiscalYearStartMonth: number; requireJournalApproval: boolean }>('/api/finance/settings'),
       ]);
       if (!active) return;
@@ -229,6 +229,8 @@ export default function LedgerPage() {
   const formatMinor = (minor: number, currencyCode = financeSettings.baseCurrency, decimalPlaces = financeSettings.decimalPlaces) => `${currencyCode} ${(minor / (10 ** decimalPlaces)).toLocaleString('en-US', { minimumFractionDigits: decimalPlaces, maximumFractionDigits: decimalPlaces })}`;
 
   const runJournalAction = async (id: string, action: 'submit'|'approve'|'post'|'reject'|'reverse') => {
+    if (action === 'reject' && !window.confirm('Reject this submitted journal? This action will be recorded in the audit trail.')) return;
+    if (action === 'reverse' && !window.confirm('Create a reversal for this posted journal? This action will be recorded in the audit trail.')) return;
     setJournalBusy(true);
     setJournalError(null);
     try {
@@ -352,10 +354,12 @@ export default function LedgerPage() {
       {loadError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">{loadError}</div>}
 
       {/* 2. Sub-tab segmented control */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
+      <div role="group" aria-label="Ledger workspaces" className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
         <button
+          type="button"
+          aria-pressed={activeTab === 'coa'}
           onClick={() => setActiveTab('coa')}
-          className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
+          className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${
             activeTab === 'coa'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -364,6 +368,10 @@ export default function LedgerPage() {
           Chart of Accounts
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'journals'}
+          aria-controls="ledger-workspace-panel"
           onClick={() => setActiveTab('journals')}
           className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
             activeTab === 'journals'
@@ -374,6 +382,10 @@ export default function LedgerPage() {
           Journals & Lines
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'reports'}
+          aria-controls="ledger-workspace-panel"
           onClick={() => setActiveTab('reports')}
           className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
             activeTab === 'reports'
@@ -384,6 +396,10 @@ export default function LedgerPage() {
           Reports
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'periods'}
+          aria-controls="ledger-workspace-panel"
           onClick={() => setActiveTab('periods')}
           className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
             activeTab === 'periods'
@@ -396,6 +412,7 @@ export default function LedgerPage() {
       </div>
 
       {/* TAB 1: Chart of Accounts */}
+      <div id="ledger-workspace-panel">
       {activeTab === 'coa' && (
         <div className="space-y-4">
           <ApexInteractiveGrid
@@ -452,17 +469,23 @@ export default function LedgerPage() {
         <div className="space-y-6">
           <ApexFormRegion title="Create balanced journal draft" subtitle={`Creates a real DRAFT using ${financeSettings.baseCurrency} with ${financeSettings.decimalPlaces} decimal places.`}>
             <form onSubmit={createJournal} className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div><label className="text-xs font-medium">Entry date</label><Input type="date" value={journalDate} onChange={e=>setJournalDate(e.target.value)} required /></div>
-              <div><label className="text-xs font-medium">Description</label><Input value={journalDescription} onChange={e=>setJournalDescription(e.target.value)} maxLength={400} required placeholder="Journal description" /></div>
-              <div><label className="text-xs font-medium">Debit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={debitAccountId} onChange={e=>setDebitAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
-              <div><label className="text-xs font-medium">Credit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={creditAccountId} onChange={e=>setCreditAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
-              <div><label className="text-xs font-medium">Amount ({financeSettings.baseCurrency})</label><Input type="number" min={1 / (10 ** financeSettings.decimalPlaces)} step={1 / (10 ** financeSettings.decimalPlaces)} value={journalAmount} onChange={e=>setJournalAmount(e.target.value)} required /></div>
+              <div><label htmlFor="journal-entry-date" className="text-xs font-medium">Entry date</label><Input id="journal-entry-date" type="date" value={journalDate} onChange={e=>setJournalDate(e.target.value)} required /></div>
+              <div><label htmlFor="journal-description" className="text-xs font-medium">Description</label><Input id="journal-description" value={journalDescription} onChange={e=>setJournalDescription(e.target.value)} maxLength={400} required placeholder="Journal description" /></div>
+              <div><label htmlFor="journal-debit-account" className="text-xs font-medium">Debit account</label><select id="journal-debit-account" className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={debitAccountId} onChange={e=>setDebitAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
+              <div><label htmlFor="journal-credit-account" className="text-xs font-medium">Credit account</label><select id="journal-credit-account" className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={creditAccountId} onChange={e=>setCreditAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
+              <div><label htmlFor="journal-amount" className="text-xs font-medium">Amount ({financeSettings.baseCurrency})</label><Input id="journal-amount" type="number" min={1 / (10 ** financeSettings.decimalPlaces)} step={1 / (10 ** financeSettings.decimalPlaces)} value={journalAmount} onChange={e=>setJournalAmount(e.target.value)} required /></div>
               <div className="flex items-end"><Button type="submit" disabled={journalBusy||accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').length<2}><Plus className="h-4 w-4 mr-1"/> {journalBusy?'Saving…':'Create draft'}</Button></div>
             </form>
           </ApexFormRegion>
           {journalError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{journalError}</div>}
           <ApexFormRegion title="Journal register" subtitle={loadingJournals?'Loading journal entries…':'Live journal entries from the active company API'}>
-            {loadingJournals ? <p className="text-sm text-muted-foreground">Loading…</p> : journals.length===0 ? <p className="text-sm text-muted-foreground py-4">No journal entries found.</p> : (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="journal-status-filter" className="text-xs font-medium text-slate-600 dark:text-slate-300">Filter by workflow status</label>
+              <select id="journal-status-filter" value={journalStatusFilter} onChange={(event) => setJournalStatusFilter(event.target.value)} className="h-9 min-w-44 rounded-md border border-slate-200 bg-background px-3 text-xs dark:border-slate-700">
+                <option value="">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="APPROVED">Approved</option><option value="POSTED">Posted</option><option value="REVERSED">Reversed</option>
+              </select>
+            </div>
+            {loadingJournals ? <p className="text-sm text-muted-foreground" role="status">Loading…</p> : journalError ? <p className="text-sm text-rose-700 dark:text-rose-300" role="alert">{journalError}</p> : journals.length===0 ? <p className="text-sm text-muted-foreground py-4">No journal entries match this filter.</p> : (
               <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="border-b text-left"><th className="p-2">Journal</th><th className="p-2">Date</th><th className="p-2">Description</th><th className="p-2">Status</th><th className="p-2 text-right">Debit ({financeSettings.baseCurrency})</th><th className="p-2">Actions</th></tr></thead><tbody>
                 {journals.map(j=><tr key={j.id} className="border-b align-top"><td className="p-2 font-mono">{j.journalNumber??'Draft'}</td><td className="p-2 whitespace-nowrap">{j.entryDate}</td><td className="p-2 min-w-40">{j.description}<div className="text-slate-400">{j.lineCount} lines · {j.currencyCode}</div></td><td className="p-2"><Badge variant={j.status==='POSTED'?'success':j.status==='SUBMITTED'?'warning':'secondary'}>{j.status}</Badge></td><td className="p-2 text-right font-mono">{formatMinor(j.totalDebitMinor, j.currencyCode)}</td><td className="p-2"><div className="flex flex-wrap gap-1">
                   {j.status==='DRAFT'&&<Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'submit')}>Submit</Button>}
@@ -527,10 +550,10 @@ export default function LedgerPage() {
             </form>
           </ApexFormRegion>
 
-          <ApexFormRegion title="Fiscal Periods (FY 2026)" subtitle={loadingPeriods ? 'Loading periods from the active company…' : 'Accounting periods returned by the active company API'}>
+          <ApexFormRegion title={"Fiscal Periods (FY " + new Date().getFullYear() + ")"} subtitle={loadingPeriods ? 'Loading periods from the active company…' : 'Accounting periods returned by the active company API'}>
             <div className="space-y-2">
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {periods.length === 0 && !loadingPeriods ? <p className="py-4 text-xs text-slate-500">No fiscal periods found for FY 2026.</p> : periods.map((p) => (
+                {periods.length === 0 && !loadingPeriods ? <p className="py-4 text-xs text-slate-500">No fiscal periods found for the current fiscal year.</p> : periods.map((p) => (
                   <div key={p.id} className="py-2.5 flex items-center justify-between text-xs">
                     <div>
                       <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{p.id}</span>
@@ -547,6 +570,7 @@ export default function LedgerPage() {
           </ApexFormRegion>
         </div>
       )}
+      </div>
     </div>
   );
 }
