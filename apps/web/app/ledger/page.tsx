@@ -354,14 +354,12 @@ export default function LedgerPage() {
       {loadError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">{loadError}</div>}
 
       {/* 2. Sub-tab segmented control */}
-      <div role="tablist" aria-label="Ledger workspaces" className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
+      <div role="group" aria-label="Ledger workspaces" className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
         <button
           type="button"
-          role="tab"
-          aria-selected={activeTab === 'coa'}
-          aria-controls="ledger-workspace-panel"
+          aria-pressed={activeTab === 'coa'}
           onClick={() => setActiveTab('coa')}
-          className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all ${
+          className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${
             activeTab === 'coa'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -414,7 +412,7 @@ export default function LedgerPage() {
       </div>
 
       {/* TAB 1: Chart of Accounts */}
-      <div id="ledger-workspace-panel" role="tabpanel">
+      <div id="ledger-workspace-panel">
       {activeTab === 'coa' && (
         <div className="space-y-4">
           <ApexInteractiveGrid
