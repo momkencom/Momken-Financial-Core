@@ -38,6 +38,7 @@ export function ApexLayout({ children }: ApexLayoutProps) {
   const [isDark, setIsDark] = useState(false);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuCloseRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuDialogRef = useRef<HTMLDivElement>(null);
 
   // Sync language with document direction
   useEffect(() => {
@@ -60,7 +61,17 @@ export function ApexLayout({ children }: ApexLayoutProps) {
   useEffect(() => {
     if (!mobileMenuOpen) return;
     mobileMenuCloseRef.current?.focus();
-    const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setMobileMenuOpen(false); return; }
+      if (event.key === 'Tab') {
+        const focusable = mobileMenuDialogRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])');
+        if (!focusable?.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
     window.addEventListener('keydown', handleKeyDown);
     return () => { window.removeEventListener('keydown', handleKeyDown); mobileMenuButtonRef.current?.focus(); };
   }, [mobileMenuOpen]);
@@ -282,7 +293,7 @@ export function ApexLayout({ children }: ApexLayoutProps) {
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-40 md:hidden flex">
             <button type="button" aria-label="Close navigation menu" tabIndex={-1} className="fixed inset-0 bg-black/50 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
-            <div id="mobile-navigation-dialog" role="dialog" aria-modal="true" aria-labelledby="mobile-navigation-title" className="relative w-64 max-w-[80%] bg-white dark:bg-slate-900 h-full p-4 flex flex-col z-50">
+            <div ref={mobileMenuDialogRef} id="mobile-navigation-dialog" role="dialog" aria-modal="true" aria-labelledby="mobile-navigation-title" className="relative w-64 max-w-[80%] bg-white dark:bg-slate-900 h-full p-4 flex flex-col z-50">
               <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
                 <span id="mobile-navigation-title" className="font-bold text-sm">{t.appName}</span>
                 <button ref={mobileMenuCloseRef} type="button" aria-label="Close navigation menu" onClick={() => setMobileMenuOpen(false)} className="rounded-md p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
