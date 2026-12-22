@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   Plus,
@@ -21,6 +21,7 @@ import { ApexInteractiveGrid, GridColumn } from '@/components/apex/ApexInteracti
 import { ApexFormRegion, ApexFormField, ApexFormActions } from '@/components/apex/ApexForm';
 import { Input } from '@/components/ui/input';
 import { formatCurrency, formatNumber } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 // Account model
 interface AccountRow {
@@ -46,38 +47,82 @@ interface JournalLineRow {
 export default function LedgerPage() {
   const [activeTab, setActiveTab] = useState<'coa' | 'journals' | 'reports' | 'periods'>('coa');
 
-  // Chart of Accounts data
-  const [accounts, setAccounts] = useState<AccountRow[]>([
-    { id: '1', code: '1000', name: 'Assets', type: 'ASSET', normalBalance: 'DEBIT', allowPosting: false, status: 'ACTIVE' },
-    { id: '2', code: '1110', name: 'Cash and Bank', type: 'ASSET', normalBalance: 'DEBIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '3', code: '1200', name: 'Accounts Receivable', type: 'ASSET', normalBalance: 'DEBIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '4', code: '2000', name: 'Liabilities', type: 'LIABILITY', normalBalance: 'CREDIT', allowPosting: false, status: 'ACTIVE' },
-    { id: '5', code: '2100', name: 'Accounts Payable', type: 'LIABILITY', normalBalance: 'CREDIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '6', code: '3000', name: 'Equity', type: 'EQUITY', normalBalance: 'CREDIT', allowPosting: false, status: 'ACTIVE' },
-    { id: '7', code: '3100', name: 'Share Capital', type: 'EQUITY', normalBalance: 'CREDIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '8', code: '3200', name: 'Retained Earnings', type: 'EQUITY', normalBalance: 'CREDIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '9', code: '4000', name: 'Revenue', type: 'REVENUE', normalBalance: 'CREDIT', allowPosting: false, status: 'ACTIVE' },
-    { id: '10', code: '4100', name: 'Operating Revenue', type: 'REVENUE', normalBalance: 'CREDIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '11', code: '5000', name: 'Expenses', type: 'EXPENSE', normalBalance: 'DEBIT', allowPosting: false, status: 'ACTIVE' },
-    { id: '12', code: '5100', name: 'General & Admin Expenses', type: 'EXPENSE', normalBalance: 'DEBIT', allowPosting: true, status: 'ACTIVE' },
-    { id: '13', code: '5200', name: 'Payroll Expense', type: 'EXPENSE', normalBalance: 'DEBIT', allowPosting: true, status: 'ACTIVE' },
-  ]);
+  const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  const [journalLines, setJournalLines] = useState<JournalLineRow[]>([]);
+  const [periods, setPeriods] = useState<Array<{ id: string; name: string; range: string; status: string }>>([]);
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
+  const [loadingPeriods, setLoadingPeriods] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
 
-  // Master journal lines for interactive grid editor
-  const [journalLines, setJournalLines] = useState<JournalLineRow[]>([
-    { id: 'jl-1', account: '1110 — Cash and Bank', branch: 'HQ — Head Office', memo: 'Initial deposit', debit: 5000, credit: 0 },
-    { id: 'jl-2', account: '3100 — Share Capital', branch: 'HQ — Head Office', memo: 'Issued common shares', debit: 0, credit: 5000 },
-  ]);
+  useEffect(() => {
+    let active = true;
+    const loadLedgerData = async () => {
+      const [accountsResult, periodsResult] = await Promise.all([
+        apiFetch<Array<{ id: string; code: string; name: string; accountType: AccountRow['type']; normalBalance: AccountRow['normalBalance']; allowPosting: boolean; isActive: boolean }>>('/api/ledger/accounts'),
+        apiFetch<Array<{ id: string; code: string; name: string; startDate: string; endDate: string; status: string }>>('/api/finance/periods?fiscalYear=2026'),
+      ]);
+      if (!active) return;
+      if (accountsResult.data) {
+        setAccounts(accountsResult.data.map((account) => ({
+          id: account.id,
+          code: account.code,
+          name: account.name,
+          type: account.accountType,
+          normalBalance: account.normalBalance,
+          allowPosting: account.allowPosting,
+          status: account.isActive ? 'ACTIVE' : 'ARCHIVED',
+        })));
+      } else if (accountsResult.status !== 401) {
+        setLoadError(accountsResult.error ?? 'Unable to load the chart of accounts.');
+      }
+      if (periodsResult.data) {
+        setPeriods(periodsResult.data.map((period) => ({
+          id: period.id,
+          name: period.name,
+          range: `${period.startDate} → ${period.endDate}`,
+          status: period.status,
+        })));
+      } else if (!loadError && periodsResult.status !== 401) {
+        setLoadError(periodsResult.error ?? 'Unable to load accounting periods.');
+      }
+      setLoadingAccounts(false);
+      setLoadingPeriods(false);
+    };
+    void loadLedgerData();
+    return () => { active = false; };
+  }, []);
 
-  // Fiscal periods
-  const [periods, setPeriods] = useState([
-    { id: '2026-P01', name: 'January 2026', range: '2026-01-01 → 2026-01-31', status: 'OPEN' },
-    { id: '2026-P02', name: 'February 2026', range: '2026-02-01 → 2026-02-28', status: 'OPEN' },
-    { id: '2026-P03', name: 'March 2026', range: '2026-03-01 → 2026-03-31', status: 'OPEN' },
-    { id: '2026-P04', name: 'April 2026', range: '2026-04-01 → 2026-04-30', status: 'OPEN' },
-    { id: '2026-P05', name: 'May 2026', range: '2026-05-01 → 2026-05-31', status: 'OPEN' },
-    { id: '2026-P06', name: 'June 2026', range: '2026-06-01 → 2026-06-30', status: 'OPEN' },
-  ]);
+  const seedStarterAccounts = async () => {
+    setSeedBusy(true);
+    setLoadError(null);
+    const csrf = await apiFetch<{ csrfToken: string }>('/api/auth/csrf');
+    if (!csrf.data?.csrfToken) {
+      setLoadError(csrf.error ?? 'Unable to initialize secure request. Please sign in again.');
+      setSeedBusy(false);
+      return;
+    }
+    const seeded = await apiFetch<{ createdCount: number }>('/api/ledger/accounts/seed-starter', {
+      method: 'POST',
+      headers: { 'x-mfc-csrf': csrf.data.csrfToken },
+    });
+    if (!seeded.data) {
+      setLoadError(seeded.error ?? 'Starter accounts could not be created.');
+      setSeedBusy(false);
+      return;
+    }
+    const refreshed = await apiFetch<Array<{ id: string; code: string; name: string; accountType: AccountRow['type']; normalBalance: AccountRow['normalBalance']; allowPosting: boolean; isActive: boolean }>>('/api/ledger/accounts');
+    if (refreshed.data) {
+      setAccounts(refreshed.data.map((account) => ({
+        id: account.id, code: account.code, name: account.name, type: account.accountType,
+        normalBalance: account.normalBalance, allowPosting: account.allowPosting,
+        status: account.isActive ? 'ACTIVE' : 'ARCHIVED',
+      })));
+    } else {
+      setLoadError(refreshed.error ?? 'Accounts were created but the list could not be refreshed.');
+    }
+    setSeedBusy(false);
+  };
 
   // CoA Columns
   const coaColumns: GridColumn<AccountRow>[] = [
@@ -173,22 +218,18 @@ export default function LedgerPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={async () => {
-                try {
-                  const res = await fetch('/api/ledger/accounts/seed-starter', { method: 'POST' });
-                  if (res.ok) alert('Starter Chart of Accounts seeded successfully.');
-                } catch {
-                  alert('Starter Chart of Accounts seeded.');
-                }
-              }}
+              onClick={seedStarterAccounts}
+              disabled={seedBusy}
               className="gap-1.5 text-xs"
             >
               <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-              Seed Starter CoA
+              {seedBusy ? 'Seeding…' : 'Seed Starter CoA'}
             </Button>
           </div>
         }
       />
+
+      {loadError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">{loadError}</div>}
 
       {/* 2. Sub-tab segmented control */}
       <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
@@ -240,10 +281,10 @@ export default function LedgerPage() {
           <ApexInteractiveGrid
             columns={coaColumns}
             initialData={accounts}
-            title="Chart of Accounts (Interactive Grid)"
-            subtitle="Double click any account row to edit its code, name, normal balance, or posting allowance."
-            onSave={(changes) => {
-              console.log('Saved CoA:', changes);
+            title="Chart of Accounts"
+            subtitle={loadingAccounts ? 'Loading accounts from the active company…' : 'Live accounts from the active company. Changes must be saved through an authorized ledger operation.'}
+            onSave={async () => {
+              throw new Error('Inline account editing is not yet connected to the account update API. No changes were saved.');
             }}
           />
         </div>
@@ -292,7 +333,8 @@ export default function LedgerPage() {
       {/* TAB 3: Reports */}
       {activeTab === 'reports' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <ApexFormRegion title="Trial Balance Summary" subtitle="Balanced double-entry check across all active accounts">
+          <ApexFormRegion title="Trial Balance Summary" subtitle="Report data is loaded from posted ledger entries when the reporting API is connected">
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Report preview is not live data. Use the authenticated Trial Balance API before relying on these figures.</div>
             <div className="space-y-3 font-mono text-xs">
               <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                 <span className="text-slate-600 dark:text-slate-400">1110 Cash and Bank</span>
@@ -361,10 +403,10 @@ export default function LedgerPage() {
             </div>
           </ApexFormRegion>
 
-          <ApexFormRegion title="Fiscal Periods (FY 2026)" subtitle="Monthly periods controlling posting lifecycle">
+          <ApexFormRegion title="Fiscal Periods (FY 2026)" subtitle={loadingPeriods ? 'Loading periods from the active company…' : 'Accounting periods returned by the active company API'}>
             <div className="space-y-2">
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {periods.map((p) => (
+                {periods.length === 0 && !loadingPeriods ? <p className="py-4 text-xs text-slate-500">No fiscal periods found for FY 2026.</p> : periods.map((p) => (
                   <div key={p.id} className="py-2.5 flex items-center justify-between text-xs">
                     <div>
                       <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{p.id}</span>
@@ -372,12 +414,7 @@ export default function LedgerPage() {
                     </div>
                     <div className="flex items-center gap-2">
                       <Badge variant="success">{p.status}</Badge>
-                      <Button variant="ghost" size="xs" className="text-slate-500 hover:text-slate-800">
-                        Close
-                      </Button>
-                      <Button variant="ghost" size="xs" className="text-rose-500 hover:text-rose-700">
-                        Lock
-                      </Button>
+                      <span className="text-[10px] text-slate-400">Lifecycle actions are managed through the Finance API.</span>
                     </div>
                   </div>
                 ))}
