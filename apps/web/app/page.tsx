@@ -144,12 +144,16 @@ export default function DashboardPage() {
         }
       />
 
+      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200" role="status">
+        <strong className="font-semibold">Demonstration workspace:</strong> figures and journal rows below are sample data, not live company balances. Grid edits are local and are not posted to the accounting ledger.
+      </div>
+
       {/* 2. Executive KPI Cards Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-xl border border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Total Journal Volume
+              Sample Journal Volume
             </span>
             <span className="p-2 rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
               <TrendingUp className="h-4 w-4" />
@@ -208,7 +212,7 @@ export default function DashboardPage() {
           </div>
           <div className="mt-3">
             <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-              100% Verified
+              Not verified
             </span>
             <span className="text-xs text-slate-400 block mt-1">SHA-256 cryptographic link</span>
           </div>
@@ -237,8 +241,8 @@ export default function DashboardPage() {
           title="Balanced Journals (Interactive Grid)"
           subtitle="Double-click to edit memo or status in-place. Batch changes can be saved or reverted."
           balanceCheck={{ debitKey: 'debit', creditKey: 'credit' }}
-          onSave={async (changes) => {
-            console.log('Saved changes:', changes);
+          onSave={async () => {
+            throw new Error('This is sample data only. The demo grid is not connected to ledger persistence.');
           }}
         />
       </div>

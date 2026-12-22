@@ -67,7 +67,7 @@ npm test
 
 On first run against an empty SQLite database (defaults to a local file when `DATABASE_URL` is unset in non-production), the API automatically applies the Drizzle SQLite schema migration and serves the guided first-install setup screen at `/`. Interactive API documentation is available at `/api/docs`.
 
-PostgreSQL production migrations are generated/applied explicitly using `npm run db:generate:postgres --workspace=apps/api` and `npm run db:migrate:postgres --workspace=apps/api` with an appropriately privileged migration connection; the API runtime must use the restricted `mfc_app` login with `mfc_runtime` role.
+PostgreSQL production migrations are generated/applied explicitly using `npm run db:generate:postgres --workspace=apps/api` and `npm run db:migrate:postgres --workspace=apps/api` with an appropriately privileged migration connection; the API runtime must use the restricted `mfc_app` login with `mfc_runtime` role. In production, the API refuses to start when `DATABASE_URL` is missing; it never falls back to the development SQLite database.
 
 Never commit secrets, customer data, signing private keys, database dumps, or production configuration.
 
