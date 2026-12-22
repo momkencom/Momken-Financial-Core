@@ -310,7 +310,7 @@ export default function DashboardPage() {
           <MetricCard label="All journals" value={data.journalTotal === null ? '—' : data.journalTotal.toLocaleString()} detail="Journal register" icon={BookOpen} loading={loading && data.journalTotal === null} href="/ledger?tab=journals" />
           <MetricCard label="Drafts" value={data.draftCount === null ? '—' : data.draftCount.toLocaleString()} detail="Awaiting submission" icon={ClipboardCheck} loading={loading && data.draftCount === null} href="/ledger?tab=journals&status=DRAFT" />
           <MetricCard label="Awaiting approval" value={data.reviewCount === null ? '—' : data.reviewCount.toLocaleString()} detail="Submitted journals" icon={Activity} loading={loading && data.reviewCount === null} href="/ledger?tab=journals&status=SUBMITTED" />
-          <MetricCard label="Approved" value={data.approvedCount === null ? '—' : data.approvedCount.toLocaleString()} detail="Ready for posting" icon={CheckIcon} loading={loading && data.approvedCount === null} href="/ledger?tab=journals&status=APPROVED" />
+          <MetricCard label="Approved" value={data.approvedCount === null ? '—' : data.approvedCount.toLocaleString()} detail="Ready for posting" icon={ClipboardCheck} loading={loading && data.approvedCount === null} href="/ledger?tab=journals&status=APPROVED" />
         </div>
       </section>
 
@@ -410,8 +410,4 @@ export default function DashboardPage() {
       </div>
     </main>
   );
-}
-
-function CheckIcon(props: React.ComponentProps<'svg'>) {
-  return <ClipboardCheck {...props} />;
 }
