@@ -283,8 +283,45 @@ export default function LedgerPage() {
             initialData={accounts}
             title="Chart of Accounts"
             subtitle={loadingAccounts ? 'Loading accounts from the active company…' : 'Live accounts from the active company. Changes must be saved through an authorized ledger operation.'}
-            onSave={async () => {
-              throw new Error('Inline account editing is not yet connected to the account update API. No changes were saved.');
+            onSave={async ({ modified, added, deleted }) => {
+              const csrf = await apiFetch<{ csrfToken: string }>('/api/auth/csrf');
+              if (!csrf.data?.csrfToken) {
+                throw new Error(csrf.error ?? 'Unable to initialize a secure request. Please sign in again.');
+              }
+              const headers = { 'x-mfc-csrf': csrf.data.csrfToken };
+              const toPayload = (account: AccountRow) => ({
+                code: account.code,
+                name: account.name,
+                accountType: account.type,
+                normalBalance: account.normalBalance,
+                allowPosting: account.allowPosting,
+                isActive: account.status === 'ACTIVE',
+              });
+              for (const account of added) {
+                const result = await apiFetch('/api/ledger/accounts', {
+                  method: 'POST', headers, body: JSON.stringify(toPayload(account)),
+                });
+                if (result.error) throw new Error(result.error);
+              }
+              for (const account of modified) {
+                const result = await apiFetch(`/api/ledger/accounts/${account.id}`, {
+                  method: 'PATCH', headers, body: JSON.stringify(toPayload(account)),
+                });
+                if (result.error) throw new Error(result.error);
+              }
+              for (const id of deleted) {
+                const result = await apiFetch(`/api/ledger/accounts/${id}`, {
+                  method: 'DELETE', headers,
+                });
+                if (result.error) throw new Error(result.error);
+              }
+              const refreshed = await apiFetch<Array<{ id: string; code: string; name: string; accountType: AccountRow['type']; normalBalance: AccountRow['normalBalance']; allowPosting: boolean; isActive: boolean }>>('/api/ledger/accounts');
+              if (!refreshed.data) throw new Error(refreshed.error ?? 'Changes were sent but the account list could not be refreshed.');
+              setAccounts(refreshed.data.map((account) => ({
+                id: account.id, code: account.code, name: account.name, type: account.accountType,
+                normalBalance: account.normalBalance, allowPosting: account.allowPosting,
+                status: account.isActive ? 'ACTIVE' : 'ARCHIVED',
+              })));
             }}
           />
         </div>
