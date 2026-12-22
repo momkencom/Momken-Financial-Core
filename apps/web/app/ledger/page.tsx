@@ -54,6 +54,19 @@ export default function LedgerPage() {
   const [loadingPeriods, setLoadingPeriods] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [seedBusy, setSeedBusy] = useState(false);
+  const [journals, setJournals] = useState<Array<{id:string; journalNumber:string|null; entryDate:string; description:string; status:string; currencyCode:string; totalDebitMinor:number; totalCreditMinor:number; lineCount:number}>>([]);
+  const [loadingJournals, setLoadingJournals] = useState(false);
+  const [journalBusy, setJournalBusy] = useState(false);
+  const [journalError, setJournalError] = useState<string | null>(null);
+  const [journalDate, setJournalDate] = useState(new Date().toISOString().slice(0,10));
+  const [journalDescription, setJournalDescription] = useState('');
+  const [debitAccountId, setDebitAccountId] = useState('');
+  const [creditAccountId, setCreditAccountId] = useState('');
+  const [journalAmount, setJournalAmount] = useState('');
+  const [report, setReport] = useState<any>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+
 
   useEffect(() => {
     let active = true;
@@ -122,6 +135,85 @@ export default function LedgerPage() {
       setLoadError(refreshed.error ?? 'Accounts were created but the list could not be refreshed.');
     }
     setSeedBusy(false);
+  };
+
+
+  const getCsrfHeaders = async () => {
+    const result = await apiFetch<{ csrfToken: string }>('/api/auth/csrf');
+    if (!result.data?.csrfToken) throw new Error(result.error ?? 'Secure session expired. Please sign in again.');
+    return { 'x-mfc-csrf': result.data.csrfToken };
+  };
+
+  const loadJournals = async () => {
+    setLoadingJournals(true);
+    setJournalError(null);
+    const result = await apiFetch<{items: typeof journals; total:number; limit:number; offset:number}>('/api/ledger/journals?limit=100&offset=0');
+    if (result.data) setJournals(result.data.items);
+    else setJournalError(result.error ?? 'Unable to load journal entries.');
+    setLoadingJournals(false);
+  };
+
+  const loadReports = async () => {
+    setReportBusy(true);
+    setReportError(null);
+    const result = await apiFetch<any>('/api/ledger/reports/financial-statements');
+    if (result.data) setReport(result.data);
+    else setReportError(result.error ?? 'Unable to load financial reports.');
+    setReportBusy(false);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'journals') void loadJournals();
+    if (activeTab === 'reports') void loadReports();
+  }, [activeTab]);
+
+  const createJournal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setJournalBusy(true);
+    setJournalError(null);
+    try {
+      const headers = await getCsrfHeaders();
+      const amount = Math.round(Number(journalAmount) * 100);
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Enter a valid positive amount (2 decimal places).');
+      if (!debitAccountId || !creditAccountId || debitAccountId === creditAccountId) throw new Error('Choose two different posting accounts.');
+      const result = await apiFetch('/api/ledger/journals', {
+        method: 'POST', headers,
+        body: JSON.stringify({
+          entryDate: journalDate,
+          description: journalDescription,
+          currencyCode: 'SAR',
+          idempotencyKey: crypto.randomUUID(),
+          lines: [
+            { accountId: debitAccountId, debitMinor: amount, creditMinor: 0 },
+            { accountId: creditAccountId, debitMinor: 0, creditMinor: amount },
+          ],
+        }),
+      });
+      if (result.error) throw new Error(result.error);
+      setJournalDescription('');
+      setJournalAmount('');
+      await loadJournals();
+    } catch (error) {
+      setJournalError(error instanceof Error ? error.message : 'Unable to create journal.');
+    } finally {
+      setJournalBusy(false);
+    }
+  };
+
+  const runJournalAction = async (id: string, action: 'submit'|'approve'|'post'|'reject'|'reverse') => {
+    setJournalBusy(true);
+    setJournalError(null);
+    try {
+      const headers = await getCsrfHeaders();
+      const body = action === 'reject' ? JSON.stringify({reason:'Rejected from ledger workspace'}) : action === 'reverse' ? JSON.stringify({reason:'Reversal from ledger workspace'}) : undefined;
+      const result = await apiFetch(`/api/ledger/journals/${id}/${action}`, { method:'POST', headers, ...(body ? {body} : {}) });
+      if (result.error) throw new Error(result.error);
+      await loadJournals();
+    } catch (error) {
+      setJournalError(error instanceof Error ? error.message : 'Journal workflow action failed.');
+    } finally {
+      setJournalBusy(false);
+    }
   };
 
   // CoA Columns
@@ -330,84 +422,57 @@ export default function LedgerPage() {
       {/* TAB 2: Journals & Lines */}
       {activeTab === 'journals' && (
         <div className="space-y-6">
-          {/* Header Info Banner */}
-          <div className="p-4 rounded-xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                  Journal #JE-2026-0001
-                </span>
-                <Badge variant="warning">Submitted</Badge>
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Maker-Checker Segregation of Duties: Creator cannot approve their own journal entry.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" className="text-xs text-rose-600 hover:bg-rose-50">
-                <XCircle className="h-3.5 w-3.5 mr-1" /> Reject
-              </Button>
-              <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs">
-                <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Approve & Post
-              </Button>
-            </div>
-          </div>
-
-          {/* Interactive Child Lines Grid */}
-          <ApexInteractiveGrid
-            columns={journalLineColumns}
-            initialData={journalLines}
-            title="Double-Entry Journal Lines (In-Line Editing)"
-            subtitle="Ensure total debits equal total credits. Use Add Row to append lines and double click to edit."
-            balanceCheck={{ debitKey: 'debit', creditKey: 'credit' }}
-            onSave={(changes) => {
-              console.log('Saved journal lines:', changes);
-            }}
-          />
+          <ApexFormRegion title="Create balanced journal draft" subtitle="Creates a real DRAFT through the authenticated ledger API. Amounts are entered in SAR with two decimal places.">
+            <form onSubmit={createJournal} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div><label className="text-xs font-medium">Entry date</label><Input type="date" value={journalDate} onChange={e=>setJournalDate(e.target.value)} required /></div>
+              <div><label className="text-xs font-medium">Description</label><Input value={journalDescription} onChange={e=>setJournalDescription(e.target.value)} maxLength={400} required placeholder="Journal description" /></div>
+              <div><label className="text-xs font-medium">Debit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={debitAccountId} onChange={e=>setDebitAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
+              <div><label className="text-xs font-medium">Credit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={creditAccountId} onChange={e=>setCreditAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
+              <div><label className="text-xs font-medium">Amount (SAR)</label><Input type="number" min="0.01" step="0.01" value={journalAmount} onChange={e=>setJournalAmount(e.target.value)} required /></div>
+              <div className="flex items-end"><Button type="submit" disabled={journalBusy||accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').length<2}><Plus className="h-4 w-4 mr-1"/> {journalBusy?'Saving…':'Create draft'}</Button></div>
+            </form>
+          </ApexFormRegion>
+          {journalError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{journalError}</div>}
+          <ApexFormRegion title="Journal register" subtitle={loadingJournals?'Loading journal entries…':'Live journal entries from the active company API'}>
+            {loadingJournals ? <p className="text-sm text-muted-foreground">Loading…</p> : journals.length===0 ? <p className="text-sm text-muted-foreground py-4">No journal entries found.</p> : (
+              <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="border-b text-left"><th className="p-2">Journal</th><th className="p-2">Date</th><th className="p-2">Description</th><th className="p-2">Status</th><th className="p-2 text-right">Debit</th><th className="p-2">Actions</th></tr></thead><tbody>
+                {journals.map(j=><tr key={j.id} className="border-b align-top"><td className="p-2 font-mono">{j.journalNumber??'Draft'}</td><td className="p-2 whitespace-nowrap">{j.entryDate}</td><td className="p-2 min-w-40">{j.description}<div className="text-slate-400">{j.lineCount} lines · {j.currencyCode}</div></td><td className="p-2"><Badge variant={j.status==='POSTED'?'success':j.status==='SUBMITTED'?'warning':'secondary'}>{j.status}</Badge></td><td className="p-2 text-right font-mono">{(j.totalDebitMinor/100).toLocaleString('en-US',{minimumFractionDigits:2})}</td><td className="p-2"><div className="flex flex-wrap gap-1">
+                  {j.status==='DRAFT'&&<Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'submit')}>Submit</Button>}
+                  {j.status==='SUBMITTED'&&<><Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'approve')}>Approve</Button><Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'reject')}>Reject</Button></>}
+                  {j.status==='APPROVED'&&<Button size="sm" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'post')}>Post</Button>}
+                  {(j.status==='POSTED'||j.status==='REVERSED')&&j.status==='POSTED'&&<Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'reverse')}>Reverse</Button>}
+                </div></td></tr>)}
+              </tbody></table></div>
+            )}
+          </ApexFormRegion>
         </div>
       )}
 
       {/* TAB 3: Reports */}
       {activeTab === 'reports' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <ApexFormRegion title="Trial Balance Summary" subtitle="Report data is loaded from posted ledger entries when the reporting API is connected">
-            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Report preview is not live data. Use the authenticated Trial Balance API before relying on these figures.</div>
-            <div className="space-y-3 font-mono text-xs">
-              <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="text-slate-600 dark:text-slate-400">1110 Cash and Bank</span>
-                <span className="text-slate-900 dark:text-slate-100 tabular-nums">SAR 5,000.00 (Dr)</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="text-slate-600 dark:text-slate-400">3100 Share Capital</span>
-                <span className="text-slate-900 dark:text-slate-100 tabular-nums">SAR 5,000.00 (Cr)</span>
-              </div>
-              <div className="flex items-center justify-between py-2.5 font-bold text-sm bg-slate-50 dark:bg-slate-800/50 px-2 rounded">
-                <span>Net Balance</span>
-                <span className="text-emerald-600 tabular-nums">SAR 0.00 (Balanced)</span>
-              </div>
+        <div className="space-y-4">
+          {reportError&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{reportError}</div>}
+          {reportBusy?<p className="text-sm text-muted-foreground">Loading posted ledger reports…</p>:report?(
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <ApexFormRegion title="Trial Balance" subtitle="Posted and reversed journal movements from the live ledger">
+                <div className="space-y-2 text-xs">
+                  
+                  <div className="flex justify-between border-b py-2"><span>Revenue</span><strong>{report.currencyCode} {(report.incomeStatement.totalRevenueMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Expenses</span><strong>{report.currencyCode} {(report.incomeStatement.totalExpenseMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Net income</span><strong>{report.currencyCode} {(report.incomeStatement.netIncomeMinor/100).toLocaleString()}</strong></div>
+                </div>
+              </ApexFormRegion>
+              <ApexFormRegion title="Balance Sheet" subtitle="Computed from posted ledger balances">
+                <div className="space-y-2 text-xs">
+                  <div className="flex justify-between border-b py-2"><span>Total assets</span><strong>{report.currencyCode} {(report.balanceSheet.totalAssetsMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Total liabilities</span><strong>{report.currencyCode} {(report.balanceSheet.totalLiabilitiesMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Total equity</span><strong>{report.currencyCode} {(report.balanceSheet.totalEquityMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Liabilities + equity + current income</span><strong>{report.currencyCode} {(report.balanceSheet.totalLiabilitiesAndEquityMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between py-2 font-bold"><span>Accounting equation</span><Badge variant={report.balanceSheet.balanced?'success':'destructive'}>{report.balanceSheet.balanced?'BALANCED':'OUT OF BALANCE'}</Badge></div>
+                </div>
+              </ApexFormRegion>
             </div>
-          </ApexFormRegion>
-
-          <ApexFormRegion title="Balance Sheet & P&L Position" subtitle="Summary financial position for active company">
-            <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">Total Assets</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">SAR 5,000.00</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">Total Liabilities</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">SAR 0.00</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">Total Equity</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">SAR 5,000.00</span>
-              </div>
-              <div className="flex items-center justify-between py-2.5 font-bold text-sm bg-slate-50 dark:bg-slate-800/50 px-2 rounded">
-                <span>Accounting Equation (A = L + E)</span>
-                <span className="text-emerald-600">VERIFIED</span>
-              </div>
-            </div>
-          </ApexFormRegion>
+          ):<p className="text-sm text-muted-foreground">No report data available.</p>}
         </div>
       )}
 
