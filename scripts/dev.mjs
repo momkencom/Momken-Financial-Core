@@ -47,13 +47,9 @@ function stopChildren(signal = 'SIGTERM') {
   for (const child of children) {
     if (child.exitCode === null && !child.killed) {
       try {
-        process.kill(-child.pid, signal);
+        child.kill(signal);
       } catch {
-        try {
-          child.kill(signal);
-        } catch {
-          // already exited
-        }
+        // already exited
       }
     }
   }
@@ -61,17 +57,13 @@ function stopChildren(signal = 'SIGTERM') {
     for (const child of children) {
       if (child.exitCode === null) {
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          child.kill('SIGKILL');
         } catch {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // already exited
-          }
+          // already exited
         }
       }
     }
-  }, 4000).unref();
+  }, 2000).unref();
 }
 
 function startService(name, args, cwd, env) {
@@ -79,7 +71,6 @@ function startService(name, args, cwd, env) {
     cwd,
     env: { ...process.env, ...env },
     stdio: 'inherit',
-    detached: true,
   });
 
   children.push(child);
@@ -95,12 +86,9 @@ function startService(name, args, cwd, env) {
   return child;
 }
 
-process.on('SIGINT', () => {
-  stopChildren('SIGTERM');
-});
-process.on('SIGTERM', () => {
-  stopChildren('SIGTERM');
-});
+process.on('SIGINT', () => stopChildren('SIGTERM'));
+process.on('SIGTERM', () => stopChildren('SIGTERM'));
+process.on('SIGHUP', () => stopChildren('SIGTERM'));
 process.on('exit', () => {
   if (!shuttingDown) {
     stopChildren('SIGTERM');
