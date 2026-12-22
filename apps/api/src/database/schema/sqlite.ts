@@ -155,3 +155,39 @@ export const installationLicenses = sqliteTable('installation_licenses', {
   index('installation_licenses_install_active_idx').on(t.installationId, t.isActive, t.createdAt),
 ]);
 
+
+export const customers = sqliteTable('customers', {
+  id: id(),
+  installationId: text('installation_id').notNull(),
+  companyId: text('company_id').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  email: text('email'),
+  phone: text('phone'),
+  taxNumber: text('tax_number'),
+  address: text('address'),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: created(),
+}, (t) => [
+  uniqueIndex('customers_company_code_uq').on(t.installationId, t.companyId, t.code),
+  uniqueIndex('customers_scope_id_uq').on(t.installationId, t.companyId, t.id),
+  index('customers_company_name_idx').on(t.installationId, t.companyId, t.name),
+]);
+
+export const vendors = sqliteTable('vendors', {
+  id: id(),
+  installationId: text('installation_id').notNull(),
+  companyId: text('company_id').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  email: text('email'),
+  phone: text('phone'),
+  taxNumber: text('tax_number'),
+  address: text('address'),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: created(),
+}, (t) => [
+  uniqueIndex('vendors_company_code_uq').on(t.installationId, t.companyId, t.code),
+  uniqueIndex('vendors_scope_id_uq').on(t.installationId, t.companyId, t.id),
+  index('vendors_company_name_idx').on(t.installationId, t.companyId, t.name),
+]);
