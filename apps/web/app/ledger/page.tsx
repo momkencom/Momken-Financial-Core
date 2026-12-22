@@ -229,6 +229,8 @@ export default function LedgerPage() {
   const formatMinor = (minor: number, currencyCode = financeSettings.baseCurrency, decimalPlaces = financeSettings.decimalPlaces) => `${currencyCode} ${(minor / (10 ** decimalPlaces)).toLocaleString('en-US', { minimumFractionDigits: decimalPlaces, maximumFractionDigits: decimalPlaces })}`;
 
   const runJournalAction = async (id: string, action: 'submit'|'approve'|'post'|'reject'|'reverse') => {
+    if (action === 'reject' && !window.confirm('Reject this submitted journal? This action will be recorded in the audit trail.')) return;
+    if (action === 'reverse' && !window.confirm('Create a reversal for this posted journal? This action will be recorded in the audit trail.')) return;
     setJournalBusy(true);
     setJournalError(null);
     try {
