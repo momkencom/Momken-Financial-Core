@@ -36,7 +36,7 @@ describe('BootstrapService (SQLite integration)', () => {
     const admin = await database.db.all(sql`SELECT username, normalized_username, password_hash FROM users`);
     const state = await database.db.all(sql`SELECT token_hash, consumed_at FROM bootstrap_states`);
     expect(roles).toEqual([{ name: 'Administrator', is_system: 1 }]);
-    const grantedPermissions = grants.map((grant) => grant.permission_code);
+    const grantedPermissions = grants.map((grant: { permission_code: string }) => grant.permission_code);
     expect(grantedPermissions).toHaveLength(22);
     expect(grantedPermissions).toEqual(expect.arrayContaining([
       'sales.customers.read',
