@@ -352,12 +352,16 @@ export default function DashboardPage() {
                 </tbody>
               </table>
             </div>
-          ) : (
+          ) : data.journals ? (
             <div className="px-4 py-10 text-center">
               <BookOpen className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-700" aria-hidden="true" />
               <p className="mt-2 text-sm font-medium text-slate-700 dark:text-slate-300">No journal entries yet</p>
               <p className="mt-1 text-xs text-slate-500">Create the first journal draft to start your accounting workflow.</p>
               <Link href="/ledger?tab=journals" className="mt-3 inline-flex text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-300">Open journal workspace</Link>
+            </div>
+          ) : (
+            <div className="px-4 py-10 text-center text-xs text-slate-500" role="status">
+              Journal data is unavailable for this session. Use Refresh to retry or check your ledger permissions.
             </div>
           )}
         </section>
