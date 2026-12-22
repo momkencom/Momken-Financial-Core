@@ -4,7 +4,7 @@ import { drizzle as drizzleSqlite } from 'drizzle-orm/libsql';
 import { createClient, Client } from '@libsql/client';
 import { drizzle as drizzlePostgres, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import * as sqliteSchema from './schema/sqlite';
 import * as postgresSchema from './schema/postgres';
@@ -20,8 +20,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   constructor() {
     if (this.dialect === 'sqlite') {
-      const configured = process.env.MFC_SQLITE_PATH ?? './data/mfc-development.sqlite';
-      const file = configured === ':memory:' ? configured : resolve(configured);
+      const configured = process.env.MFC_SQLITE_PATH;
+      const file = configured
+        ? (configured === ':memory:' ? configured : resolve(configured))
+        : resolve(__dirname, '../../data/mfc-development.sqlite');
       if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
       this.sqlite = createClient({ url: file === ':memory:' ? 'file::memory:' : `file:${file}` });
       this.schema = sqliteSchema;
@@ -51,40 +53,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    if (this.pool) await this.pool.query('SELECT 1');
-    if (this.sqlite) {
-      await this.sqlite.execute('SELECT 1');
-      await this.ensureSqliteTables();
+    if (this.pool) {
+      await this.pool.query('SELECT 1');
+      return;
     }
-  }
-
-  private async ensureSqliteTables(): Promise<void> {
-    if (!this.sqlite) return;
-    try {
-      const check = await this.sqlite.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='installations'");
-      if (check.rows && check.rows.length > 0) return;
-
-      const { readFileSync, existsSync } = await import('node:fs');
-      const possiblePaths = [
-        resolve(process.cwd(), 'drizzle/sqlite/0000_even_black_bolt.sql'),
-        resolve(process.cwd(), 'apps/api/drizzle/sqlite/0000_even_black_bolt.sql'),
-        resolve(__dirname, '../../drizzle/sqlite/0000_even_black_bolt.sql'),
-      ];
-      const migrationPath = possiblePaths.find((p) => existsSync(p));
-      if (migrationPath) {
-        const sqlContent = readFileSync(migrationPath, 'utf-8');
-        const statements = sqlContent.split('--> statement-breakpoint');
-        for (const statement of statements) {
-          const trimmed = statement.trim();
-          if (trimmed) {
-            await this.sqlite.execute(trimmed);
+    if (this.sqlite) {
+      const existing = await this.sqlite.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='installations'");
+      if (existing.rows.length === 0) {
+        const candidates = [
+          resolve(__dirname, '../../drizzle/sqlite/0000_even_black_bolt.sql'),
+          resolve(process.cwd(), 'drizzle/sqlite/0000_even_black_bolt.sql'),
+          resolve(process.cwd(), 'apps/api/drizzle/sqlite/0000_even_black_bolt.sql'),
+        ];
+        const migrationPath = candidates.find((p) => existsSync(p));
+        if (migrationPath) {
+          const migration = readFileSync(migrationPath, 'utf8');
+          for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) {
+            const idempotent = statement
+              .replace(/^CREATE TABLE (?!IF NOT EXISTS )/i, 'CREATE TABLE IF NOT EXISTS ')
+              .replace(/^CREATE UNIQUE INDEX (?!IF NOT EXISTS )/i, 'CREATE UNIQUE INDEX IF NOT EXISTS ')
+              .replace(/^CREATE INDEX (?!IF NOT EXISTS )/i, 'CREATE INDEX IF NOT EXISTS ');
+            await this.sqlite.execute(idempotent);
           }
         }
       }
-    } catch (error) {
-      console.warn('[DatabaseService] Auto-init SQLite tables skipped or failed:', error);
     }
   }
-
   async onModuleDestroy() { await this.pool?.end(); this.sqlite?.close(); }
 }

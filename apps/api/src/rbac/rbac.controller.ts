@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthenticatedSession } from '../auth/auth.service';
 import { AuthGuard } from '../auth/auth.guard';
@@ -13,7 +13,7 @@ class MfaPolicyDto { @IsBoolean() required!: boolean; }
 @Controller('rbac')
 @UseGuards(AuthGuard)
 export class RbacController {
-  constructor(@Inject(RbacService) private readonly rbac: RbacService) {}
+  constructor(private readonly rbac: RbacService) {}
   @Get('security/mfa/policy') getMfaPolicy(@Req() req: any) { return this.rbac.getMfaPolicy(req.auth as AuthenticatedSession); }
   @Patch('security/mfa/company-policy') setCompanyMfaPolicy(@Req() req: any, @Body() body: MfaPolicyDto) { return this.rbac.setCompanyMfaRequired(req.auth as AuthenticatedSession, body.required); }
   @Patch('security/mfa/roles/:roleId') setRoleMfaPolicy(@Req() req: any, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: MfaPolicyDto) { return this.rbac.setRoleMfaRequired(req.auth as AuthenticatedSession, roleId, body.required); }

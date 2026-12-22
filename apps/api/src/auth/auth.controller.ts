@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, ParseUUIDPipe, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthService, AuthenticatedSession } from './auth.service';
 import { AuthGuard } from './auth.guard';
@@ -32,7 +32,7 @@ function readCookie(header: string | undefined, name: string): string | undefine
 
 @Controller('auth')
 export class AuthController {
-  constructor(@Inject(AuthService) private readonly auth: AuthService, @Inject(AccountsService) private readonly accounts: AccountsService) {}
+  constructor(private readonly auth: AuthService, private readonly accounts: AccountsService) {}
 
   @Post('activate')
   async activate(@Body() body: AccountTokenDto, @Req() request: any, @Headers('x-mfc-csrf') csrfHeader: string) {

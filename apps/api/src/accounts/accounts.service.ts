@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { and, desc, eq, gt, isNull, inArray } from 'drizzle-orm';
@@ -10,7 +10,7 @@ const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 
 @Injectable()
 export class AccountsService {
-  constructor(@Inject(DatabaseService) private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService) {}
 
   async invite(actor: AuthenticatedSession, username: string, roleIds: string[]) {
     const normalized = this.normalizeUsername(username);

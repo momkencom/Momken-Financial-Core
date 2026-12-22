@@ -1,11 +1,11 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, count, eq, inArray, ne, isNull, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { AuthenticatedSession } from '../auth/auth.service';
 
 @Injectable()
 export class RbacService {
-  constructor(@Inject(DatabaseService) private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService) {}
   private get t(): any { return this.database.schema; }
 
   async getMfaPolicy(actor: AuthenticatedSession) {
