@@ -21,8 +21,7 @@ function resolvePublicDir(): string | null {
 async function bootstrap(): Promise<void> {
   const hasProductionDb = Boolean(process.env.DATABASE_URL?.trim());
   if (process.env.NODE_ENV === 'production' && !hasProductionDb) {
-    console.warn('[AI Studio] DATABASE_URL not set — falling back to local SQLite development mode');
-    process.env.NODE_ENV = 'development';
+    throw new Error('DATABASE_URL is required in production. Refusing to start with a development database.');
   }
   if (process.env.NODE_ENV !== 'production') {
     let validMfaKey = true;
