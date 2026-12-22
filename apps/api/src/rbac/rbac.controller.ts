@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { ApiCookieAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
-import { AuthenticatedSession } from '../auth/auth.service';
+import { AuthenticatedSession, AuthService } from '../auth/auth.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { RbacService } from './rbac.service';
 
@@ -10,20 +11,90 @@ class MembershipRolesDto { @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsUUID(
 class UserStatusDto { @IsBoolean() isActive!: boolean; }
 class MfaPolicyDto { @IsBoolean() required!: boolean; }
 
+@ApiTags('RBAC & MFA Policy')
+@ApiCookieAuth('__Host-MFC.Auth')
 @Controller('rbac')
 @UseGuards(AuthGuard)
 export class RbacController {
-  constructor(private readonly rbac: RbacService) {}
-  @Get('security/mfa/policy') getMfaPolicy(@Req() req: any) { return this.rbac.getMfaPolicy(req.auth as AuthenticatedSession); }
-  @Patch('security/mfa/company-policy') setCompanyMfaPolicy(@Req() req: any, @Body() body: MfaPolicyDto) { return this.rbac.setCompanyMfaRequired(req.auth as AuthenticatedSession, body.required); }
-  @Patch('security/mfa/roles/:roleId') setRoleMfaPolicy(@Req() req: any, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: MfaPolicyDto) { return this.rbac.setRoleMfaRequired(req.auth as AuthenticatedSession, roleId, body.required); }
-  @Get('roles') listRoles(@Req() req: any) { return this.rbac.listRoles(req.auth as AuthenticatedSession); }
-  @Post('roles') createRole(@Req() req: any, @Body() body: RoleNameDto) { return this.rbac.createRole(req.auth as AuthenticatedSession, body.name); }
-  @Patch('roles/:roleId') updateRole(@Req() req: any, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: RoleNameDto) { return this.rbac.updateRole(req.auth as AuthenticatedSession, roleId, body.name); }
-  @Delete('roles/:roleId') deleteRole(@Req() req: any, @Param('roleId', new ParseUUIDPipe()) roleId: string) { return this.rbac.deleteRole(req.auth as AuthenticatedSession, roleId); }
-  @Put('roles/:roleId/permissions') replaceRolePermissions(@Req() req: any, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: RolePermissionsDto) { return this.rbac.replaceRolePermissions(req.auth as AuthenticatedSession, roleId, body.permissionCodes); }
-  @Get('permissions') listPermissions(@Req() req: any) { return this.rbac.listPermissions(req.auth as AuthenticatedSession); }
-  @Get('users') listUsers(@Req() req: any) { return this.rbac.listUsers(req.auth as AuthenticatedSession); }
-  @Patch('memberships/:membershipId/status') setMembershipActive(@Req() req: any, @Param('membershipId', new ParseUUIDPipe()) membershipId: string, @Body() body: UserStatusDto) { return this.rbac.setMembershipActive(req.auth as AuthenticatedSession, membershipId, body.isActive); }
-  @Put('memberships/:membershipId/roles') setMembershipRoles(@Req() req: any, @Param('membershipId', new ParseUUIDPipe()) membershipId: string, @Body() body: MembershipRolesDto) { return this.rbac.setMembershipRoles(req.auth as AuthenticatedSession, membershipId, body.roleIds); }
+  constructor(private readonly rbac: RbacService, private readonly auth: AuthService) {}
+
+  @Get('security/mfa/policy')
+  @ApiOperation({ summary: 'Get company and role MFA enforcement policies' })
+  getMfaPolicy(@Req() req: any) { return this.rbac.getMfaPolicy(req.auth as AuthenticatedSession); }
+
+  @Patch('security/mfa/company-policy')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Toggle mandatory MFA for the active company' })
+  setCompanyMfaPolicy(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Body() body: MfaPolicyDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.setCompanyMfaRequired(req.auth as AuthenticatedSession, body.required);
+  }
+
+  @Patch('security/mfa/roles/:roleId')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Toggle mandatory MFA for a specific role' })
+  setRoleMfaPolicy(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: MfaPolicyDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.setRoleMfaRequired(req.auth as AuthenticatedSession, roleId, body.required);
+  }
+
+  @Get('roles')
+  @ApiOperation({ summary: 'List company-scoped roles with permissions and member counts' })
+  listRoles(@Req() req: any) { return this.rbac.listRoles(req.auth as AuthenticatedSession); }
+
+  @Post('roles')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Create a custom company-scoped role' })
+  createRole(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Body() body: RoleNameDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.createRole(req.auth as AuthenticatedSession, body.name);
+  }
+
+  @Patch('roles/:roleId')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Rename a custom role' })
+  updateRole(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: RoleNameDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.updateRole(req.auth as AuthenticatedSession, roleId, body.name);
+  }
+
+  @Delete('roles/:roleId')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Delete an unassigned custom role' })
+  deleteRole(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('roleId', new ParseUUIDPipe()) roleId: string) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.deleteRole(req.auth as AuthenticatedSession, roleId);
+  }
+
+  @Put('roles/:roleId/permissions')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Replace permissions granted to a custom role' })
+  replaceRolePermissions(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: RolePermissionsDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.replaceRolePermissions(req.auth as AuthenticatedSession, roleId, body.permissionCodes);
+  }
+
+  @Get('permissions')
+  @ApiOperation({ summary: 'List registered permission catalog' })
+  listPermissions(@Req() req: any) { return this.rbac.listPermissions(req.auth as AuthenticatedSession); }
+
+  @Get('users')
+  @ApiOperation({ summary: 'List company memberships with user details, MFA status, and role assignments' })
+  listUsers(@Req() req: any) { return this.rbac.listUsers(req.auth as AuthenticatedSession); }
+
+  @Patch('memberships/:membershipId/status')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Activate or deactivate a company membership' })
+  setMembershipActive(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('membershipId', new ParseUUIDPipe()) membershipId: string, @Body() body: UserStatusDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.setMembershipActive(req.auth as AuthenticatedSession, membershipId, body.isActive);
+  }
+
+  @Put('memberships/:membershipId/roles')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Replace roles assigned to a company membership' })
+  setMembershipRoles(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('membershipId', new ParseUUIDPipe()) membershipId: string, @Body() body: MembershipRolesDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.setMembershipRoles(req.auth as AuthenticatedSession, membershipId, body.roleIds);
+  }
 }

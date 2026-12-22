@@ -11,5 +11,9 @@
     "start": "npm run start --workspace=apps/api",
     "lint": "npm run lint --workspace=apps/api",
     "test": "npm run test --workspace=apps/api"
+  },
+  "dependencies": {
+    "@nestjs/swagger": "^11.2.6",
+    "swagger-ui-express": "^5.0.1"
   }
 }

@@ -6,22 +6,22 @@ MFC is a separately deployable commercial product. Each customer receives an iso
 
 ## Architecture style
 
-The backend is a NestJS 11 / TypeScript modular monolith using Prisma for persistence and PostgreSQL as the authoritative store. Modules communicate through explicit application contracts. Cross-module asynchronous work uses domain/integration events and a transactional outbox; direct database writes by external systems are prohibited.
+The backend is a NestJS 11 / TypeScript modular monolith using Drizzle ORM for persistence, with PostgreSQL as the authoritative production store and local SQLite (via libSQL) for zero-Docker development. Modules communicate through explicit application contracts. Cross-module asynchronous work uses domain/integration events and a transactional outbox; direct database writes by external systems are prohibited.
 
 ## Initial bounded contexts
 
-- Identity and Access: users, credentials, MFA, passkeys, sessions, clients, authorization policies.
+- Identity and Access: users, credentials, MFA (TOTP + recovery codes), sessions, company switching, authorization policies.
 - Tenant and Organization: customer installation, companies, legal entities, branches, organizational context.
-- Licensing: signed local entitlements and feature evaluation.
-- Audit: append-only security and business audit records, integrity verification.
-- Platform Operations: health, configuration, backup/restore coordination, upgrade metadata.
-- API: versioned REST endpoints and OpenAPI contracts.
+- Licensing: signed local entitlements and feature evaluation (planned).
+- Audit: append-only security and business audit records, filtering, and CSV/JSON export.
+- Platform Operations: health, guided first-install bootstrap, configuration, backup/restore coordination, upgrade metadata.
+- API & Admin Console: versioned REST endpoints, interactive OpenAPI/Swagger documentation at `/api/docs`, and built-in admin web console at `/`.
 
 Accounting domains will be introduced in MFC-PLAN-02, not prematurely implemented in the platform foundation.
 
 ## Data isolation
 
-A customer installation has its own PostgreSQL deployment. Within it, company/entity/branch context is explicit, mandatory, and enforced in server-side authorization and data-access boundaries. PostgreSQL row-level security is defense in depth, not a replacement for application authorization. Prisma operations on company-owned data must run inside a transaction that sets transaction-local `mfc.installation_id` and `mfc.company_id` values. Tests must attempt cross-company and cross-entity access.
+A customer installation has its own PostgreSQL deployment in production (or local SQLite database in development). Within it, company/entity/branch context is explicit, mandatory, and enforced in server-side authorization and data-access boundaries. PostgreSQL row-level security is defense in depth, not a replacement for application authorization. Drizzle operations on company-owned data must run inside `withTenantScope(...)`, which executes a transaction setting transaction-local `mfc.installation_id` and `mfc.company_id` values on PostgreSQL. Tests must attempt cross-company and cross-entity access.
 
 ## Security boundaries
 

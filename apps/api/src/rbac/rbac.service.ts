@@ -64,9 +64,9 @@ export class RbacService {
   async listUsers(actor: AuthenticatedSession) {
     return this.database.withTenantScope(actor, async tx => {
       await this.requirePermission(tx, actor, 'users.read');
-      const memberships = await tx.select({ membership: this.t.memberships, user: { id: this.t.users.id, username: this.t.users.username, isActive: this.t.users.isActive, createdAt: this.t.users.createdAt } }).from(this.t.memberships).innerJoin(this.t.users, and(eq(this.t.users.id, this.t.memberships.userId), eq(this.t.users.installationId, this.t.memberships.installationId))).where(and(eq(this.t.memberships.installationId, actor.installationId), eq(this.t.memberships.companyId, actor.companyId))).orderBy(asc(this.t.memberships.createdAt));
+      const memberships = await tx.select({ membership: this.t.memberships, user: { id: this.t.users.id, username: this.t.users.username, isActive: this.t.users.isActive, mfaEnabled: this.t.users.mfaEnabled, createdAt: this.t.users.createdAt } }).from(this.t.memberships).innerJoin(this.t.users, and(eq(this.t.users.id, this.t.memberships.userId), eq(this.t.users.installationId, this.t.memberships.installationId))).where(and(eq(this.t.memberships.installationId, actor.installationId), eq(this.t.memberships.companyId, actor.companyId))).orderBy(asc(this.t.memberships.createdAt));
       return Promise.all(memberships.map(async (row: any) => {
-        const roleLinks = await tx.select({ role: { id: this.t.roles.id, name: this.t.roles.name, isSystem: this.t.roles.isSystem } }).from(this.t.membershipRoles).innerJoin(this.t.roles, and(eq(this.t.roles.id, this.t.membershipRoles.roleId), eq(this.t.roles.installationId, this.t.membershipRoles.installationId), eq(this.t.roles.companyId, this.t.membershipRoles.companyId))).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.membershipId, row.membership.id)));
+        const roleLinks = await tx.select({ role: { id: this.t.roles.id, name: this.t.roles.name, isSystem: this.t.roles.isSystem, mfaRequired: this.t.roles.mfaRequired } }).from(this.t.membershipRoles).innerJoin(this.t.roles, and(eq(this.t.roles.id, this.t.membershipRoles.roleId), eq(this.t.roles.installationId, this.t.membershipRoles.installationId), eq(this.t.roles.companyId, this.t.membershipRoles.companyId))).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.membershipId, row.membership.id)));
         return { ...row.membership, user: row.user, roleLinks };
       }));
     });
@@ -74,16 +74,16 @@ export class RbacService {
 
   async createRole(actor: AuthenticatedSession, name: string) {
     const normalized = this.validateRoleName(name);
-    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); try { const [role] = await tx.insert(this.t.roles).values({ installationId: actor.installationId, companyId: actor.companyId, name: normalized }).returning(); return role; } catch (error) { this.mapUniqueConflict(error); throw error; } });
+    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); try { const [role] = await tx.insert(this.t.roles).values({ installationId: actor.installationId, companyId: actor.companyId, name: normalized }).returning(); await this.audit(tx, actor, 'rbac.role.created', { roleId: role.id, name: role.name }); return role; } catch (error) { this.mapUniqueConflict(error); throw error; } });
   }
 
   async updateRole(actor: AuthenticatedSession, roleId: string, name: string) {
     const normalized = this.validateRoleName(name);
-    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId); if (role.isSystem) throw new ForbiddenException('System roles cannot be renamed.'); try { const [updated] = await tx.update(this.t.roles).set({ name: normalized }).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))).returning(); return updated; } catch (error) { this.mapUniqueConflict(error); throw error; } });
+    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId); if (role.isSystem) throw new ForbiddenException('System roles cannot be renamed.'); try { const [updated] = await tx.update(this.t.roles).set({ name: normalized }).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))).returning(); await this.audit(tx, actor, 'rbac.role.updated', { roleId, previousName: role.name, name: normalized }); return updated; } catch (error) { this.mapUniqueConflict(error); throw error; } });
   }
 
   async deleteRole(actor: AuthenticatedSession, roleId: string): Promise<{ deleted: true }> {
-    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId); if (role.isSystem) throw new ForbiddenException('System roles cannot be deleted.'); const [assigned] = await tx.select({ value: count() }).from(this.t.membershipRoles).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.roleId, roleId))); if (Number(assigned.value)) throw new ConflictException('Remove this role from all memberships before deleting it.'); await tx.delete(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId))); await tx.delete(this.t.roles).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))); return { deleted: true }; });
+    return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId); if (role.isSystem) throw new ForbiddenException('System roles cannot be deleted.'); const [assigned] = await tx.select({ value: count() }).from(this.t.membershipRoles).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.roleId, roleId))); if (Number(assigned.value)) throw new ConflictException('Remove this role from all memberships before deleting it.'); await tx.delete(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId))); await tx.delete(this.t.roles).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))); await this.audit(tx, actor, 'rbac.role.deleted', { roleId, name: role.name }); return { deleted: true }; });
   }
 
   async replaceRolePermissions(actor: AuthenticatedSession, roleId: string, permissionCodes: string[]) {
@@ -96,6 +96,7 @@ export class RbacService {
       if (known.length !== permissionCodes.length) throw new BadRequestException('One or more permission codes are unknown.');
       await tx.delete(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId)));
       if (permissionCodes.length) await tx.insert(this.t.rolePermissions).values(permissionCodes.map(permissionCode => ({ installationId: actor.installationId, companyId: actor.companyId, roleId, permissionCode })));
+      await this.audit(tx, actor, 'rbac.role.permissions_replaced', { roleId, roleName: role.name, permissionCount: permissionCodes.length });
       const [updated] = await tx.select().from(this.t.roles).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))).limit(1);
       const permissions = await tx.select({ permission: this.t.permissions }).from(this.t.rolePermissions).innerJoin(this.t.permissions, eq(this.t.permissions.code, this.t.rolePermissions.permissionCode)).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId))).orderBy(asc(this.t.rolePermissions.permissionCode));
       return { ...updated, permissions };
@@ -116,6 +117,7 @@ export class RbacService {
       if (currentAdmin && !nextAdmin) await this.assertAnotherAdministrator(tx, actor, membershipId);
       await tx.delete(this.t.membershipRoles).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.membershipId, membershipId)));
       if (roleIds.length) await tx.insert(this.t.membershipRoles).values(roleIds.map(roleId => ({ installationId: actor.installationId, companyId: actor.companyId, membershipId, roleId })));
+      await this.audit(tx, actor, 'rbac.membership.roles_updated', { membershipId, targetUserId: membership.userId, roleCount: roleIds.length });
       return { membershipId, roleIds };
     });
   }
@@ -130,6 +132,7 @@ export class RbacService {
       if (!isActive && membership.isActive && administrator) await this.assertAnotherAdministrator(tx, actor, membershipId);
       await tx.update(this.t.memberships).set({ isActive }).where(and(eq(this.t.memberships.id, membershipId), eq(this.t.memberships.installationId, actor.installationId), eq(this.t.memberships.companyId, actor.companyId)));
       if (!isActive) await tx.update(this.t.sessions).set({ revokedAt: new Date() }).where(and(eq(this.t.sessions.installationId, actor.installationId), eq(this.t.sessions.companyId, actor.companyId), eq(this.t.sessions.userId, membership.userId), isNull(this.t.sessions.revokedAt)));
+      await this.audit(tx, actor, isActive ? 'rbac.membership.activated' : 'rbac.membership.deactivated', { membershipId, targetUserId: membership.userId });
       return { membershipId, isActive };
     });
   }
@@ -183,5 +186,16 @@ export class RbacService {
   }
   private async audit(tx: any, actor: AuthenticatedSession, action: string, metadata: Record<string, unknown>) { await tx.insert(this.t.auditEvents).values({ installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, action, metadata }); }
   private validateRoleName(name: string) { if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) throw new BadRequestException('Role name must contain 1–120 characters.'); return name.trim(); }
-  private mapUniqueConflict(error: any) { if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE' || error?.code === '23505' || error?.cause?.code === '23505') throw new ConflictException('A role with this name already exists in this company.'); }
+  private mapUniqueConflict(error: any) {
+    const code = error?.code ?? error?.cause?.code ?? '';
+    const msg = `${error?.message ?? ''} ${error?.cause?.message ?? ''}`;
+    if (
+      code === 'SQLITE_CONSTRAINT' ||
+      code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+      code === '23505' ||
+      /UNIQUE constraint failed|duplicate key value/i.test(msg)
+    ) {
+      throw new ConflictException('A role with this name already exists in this company.');
+    }
+  }
 }

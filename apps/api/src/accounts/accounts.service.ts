@@ -90,6 +90,73 @@ export class AccountsService {
     });
   }
 
+  async queryAuditEvents(actor: AuthenticatedSession, filters: { action?: string; actorUserId?: string; targetUserId?: string; from?: string; to?: string; search?: string; limit?: number; offset?: number } = {}) {
+    const limit = Math.min(Math.max(Number(filters.limit ?? 50) || 50, 1), 500);
+    const offset = Math.max(Number(filters.offset ?? 0) || 0, 0);
+    const fromDate = filters.from ? new Date(filters.from) : null;
+    const toDate = filters.to ? new Date(filters.to) : null;
+    if (fromDate && Number.isNaN(fromDate.getTime())) throw new BadRequestException('Invalid "from" date filter.');
+    if (toDate && Number.isNaN(toDate.getTime())) throw new BadRequestException('Invalid "to" date filter.');
+
+    return this.database.withTenantScope(actor, async (tx: any) => {
+      const t = this.database.schema as any;
+      await this.requirePermission(tx, t, actor, 'audit.read');
+      const allRows = await tx.select().from(t.auditEvents).where(and(eq(t.auditEvents.installationId, actor.installationId), eq(t.auditEvents.companyId, actor.companyId))).orderBy(desc(t.auditEvents.createdAt)).limit(2000);
+      const userIds = Array.from(new Set<string>(allRows.flatMap((r: any) => [r.actorUserId, r.targetUserId]).filter(Boolean)));
+      const userRows = userIds.length ? await tx.select({ id: t.users.id, username: t.users.username }).from(t.users).where(and(eq(t.users.installationId, actor.installationId), inArray(t.users.id, userIds))) : [];
+      const userMap = new Map<string, string>(userRows.map((u: any) => [u.id, u.username]));
+      const actions = Array.from(new Set<string>(allRows.map((r: any) => r.action))).sort();
+
+      const actionFilter = filters.action?.trim().toLowerCase();
+      const searchFilter = filters.search?.trim().toLowerCase();
+      const filtered = allRows
+        .map((r: any) => {
+          const metaObj = typeof r.metadata === 'string' ? (() => { try { return JSON.parse(r.metadata); } catch { return {}; } })() : (r.metadata ?? {});
+          return {
+            id: r.id,
+            action: r.action,
+            actorUserId: r.actorUserId,
+            actorUsername: r.actorUserId ? (userMap.get(r.actorUserId) ?? null) : null,
+            targetUserId: r.targetUserId,
+            targetUsername: r.targetUserId ? (userMap.get(r.targetUserId) ?? null) : null,
+            metadata: metaObj,
+            createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : new Date(r.createdAt).toISOString(),
+          };
+        })
+        .filter((r: any) => {
+          if (actionFilter && !r.action.toLowerCase().startsWith(actionFilter)) return false;
+          if (filters.actorUserId && r.actorUserId !== filters.actorUserId) return false;
+          if (filters.targetUserId && r.targetUserId !== filters.targetUserId) return false;
+          const ts = new Date(r.createdAt).getTime();
+          if (fromDate && ts < fromDate.getTime()) return false;
+          if (toDate && ts > toDate.getTime()) return false;
+          if (searchFilter) {
+            const haystack = `${r.action} ${r.actorUsername ?? ''} ${r.targetUsername ?? ''} ${JSON.stringify(r.metadata)}`.toLowerCase();
+            if (!haystack.includes(searchFilter)) return false;
+          }
+          return true;
+        });
+
+      return { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, actions };
+    });
+  }
+
+  async exportAuditEvents(actor: AuthenticatedSession, format: 'csv' | 'json', filters: { action?: string; actorUserId?: string; targetUserId?: string; from?: string; to?: string; search?: string } = {}): Promise<{ contentType: string; filename: string; body: string }> {
+    const result = await this.queryAuditEvents(actor, { ...filters, limit: 500, offset: 0 });
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (format === 'json') {
+      return { contentType: 'application/json; charset=utf-8', filename: `mfc-audit-events-${stamp}.json`, body: JSON.stringify(result.items, null, 2) };
+    }
+    const safeCell = (value: unknown): string => {
+      const raw = value === null || value === undefined ? '' : (typeof value === 'object' ? JSON.stringify(value) : String(value));
+      const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+    const header = ['id', 'createdAt', 'action', 'actorUsername', 'actorUserId', 'targetUsername', 'targetUserId', 'metadata'].map(safeCell).join(',');
+    const lines = result.items.map((r: any) => [r.id, r.createdAt, r.action, r.actorUsername, r.actorUserId, r.targetUsername, r.targetUserId, r.metadata].map(safeCell).join(','));
+    return { contentType: 'text/csv; charset=utf-8', filename: `mfc-audit-events-${stamp}.csv`, body: [header, ...lines].join('\r\n') };
+  }
+
   private async consumeToken<T>(rawToken: string, purpose: 'INVITATION' | 'PASSWORD_RESET', operation: (tx: any, t: any, record: any) => Promise<T>): Promise<T> {
     if (typeof rawToken !== 'string' || rawToken.length < 32 || rawToken.length > 128) throw new UnauthorizedException('Token is invalid or expired.');
     const tokenParts = rawToken.split('.');

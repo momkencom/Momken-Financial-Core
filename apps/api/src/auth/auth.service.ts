@@ -4,6 +4,7 @@ import { and, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { promisify } from 'node:util';
 import { assertTotpEncryptionKey, decryptTotpSecret, encryptTotpSecret, generateTotpSecret, verifyTotp } from './totp';
 import { DatabaseService } from '../database/database.service';
+import { readCookie } from '../common/cookies';
 const scrypt = promisify(scryptCallback);
 const SESSION_SECONDS = 12 * 60 * 60, LOCKOUT_THRESHOLD = 5, LOCKOUT_MS = 15 * 60 * 1000;
 const COOKIE_NAME = '__Host-MFC.Auth', CSRF_COOKIE_NAME = '__Host-MFC.CSRF';
@@ -56,6 +57,48 @@ export class AuthService {
   }
 
   async logout(s: AuthenticatedSession): Promise<void> { const t = this.tables; await this.database.withTenantScope(s, async (tx) => { await tx.update(t.sessions).set({ revokedAt: new Date() }).where(and(eq(t.sessions.id, s.sessionId), eq(t.sessions.installationId, s.installationId), eq(t.sessions.companyId, s.companyId), eq(t.sessions.userId, s.userId), isNull(t.sessions.revokedAt))); }); }
+  async getSessionContext(a: AuthenticatedSession) {
+    const t = this.tables;
+    return this.database.withTenantScope(a, async (tx) => {
+      const [installation] = await tx.select({ id: t.installations.id, name: t.installations.name }).from(t.installations).where(eq(t.installations.id, a.installationId)).limit(1);
+      const [company] = await tx.select({ id: t.companies.id, code: t.companies.code, name: t.companies.name, mfaRequired: t.companies.mfaRequired }).from(t.companies).where(and(eq(t.companies.id, a.companyId), eq(t.companies.installationId, a.installationId))).limit(1);
+      const companies = await tx.select({ id: t.companies.id, code: t.companies.code, name: t.companies.name, isActive: t.companies.isActive }).from(t.memberships).innerJoin(t.companies, and(eq(t.companies.id, t.memberships.companyId), eq(t.companies.installationId, t.memberships.installationId))).where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true), eq(t.companies.isActive, true))).orderBy(t.companies.code);
+      const roles = await tx.select({ id: t.roles.id, name: t.roles.name, isSystem: t.roles.isSystem }).from(t.memberships).innerJoin(t.membershipRoles, and(eq(t.membershipRoles.membershipId, t.memberships.id), eq(t.membershipRoles.installationId, t.memberships.installationId), eq(t.membershipRoles.companyId, t.memberships.companyId))).innerJoin(t.roles, and(eq(t.roles.id, t.membershipRoles.roleId), eq(t.roles.installationId, t.membershipRoles.installationId), eq(t.roles.companyId, t.membershipRoles.companyId))).where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.companyId, a.companyId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true)));
+      const permRows = await tx.select({ code: t.rolePermissions.permissionCode }).from(t.memberships).innerJoin(t.membershipRoles, and(eq(t.membershipRoles.membershipId, t.memberships.id), eq(t.membershipRoles.installationId, t.memberships.installationId), eq(t.membershipRoles.companyId, t.memberships.companyId))).innerJoin(t.rolePermissions, and(eq(t.rolePermissions.roleId, t.membershipRoles.roleId), eq(t.rolePermissions.installationId, t.membershipRoles.installationId), eq(t.rolePermissions.companyId, t.membershipRoles.companyId))).where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.companyId, a.companyId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true)));
+      const permissions = Array.from(new Set<string>(permRows.map((p: any) => p.code))).sort();
+      const [user] = await tx.select({ mfaEnabled: t.users.mfaEnabled }).from(t.users).where(and(eq(t.users.installationId, a.installationId), eq(t.users.id, a.userId))).limit(1);
+      return {
+        user: { id: a.userId, username: a.username, mfaEnabled: Boolean(user?.mfaEnabled) },
+        installationId: a.installationId,
+        companyId: a.companyId,
+        installation: installation ?? { id: a.installationId, name: '' },
+        company: company ?? null,
+        companies,
+        roles,
+        permissions,
+        isAdministrator: roles.some((r: any) => Boolean(r.isSystem)),
+      };
+    });
+  }
+  async switchCompany(a: AuthenticatedSession, targetCompanyId: string): Promise<{ cookieValue: string; user: { id: string; username: string }; companyId: string; expiresAt: Date }> {
+    this.assertSigningSecret();
+    const t = this.tables;
+    return this.database.withTenantScope({ installationId: a.installationId, companyId: targetCompanyId }, async (tx) => {
+      const [company] = await tx.select({ id: t.companies.id, isActive: t.companies.isActive, mfaRequired: t.companies.mfaRequired }).from(t.companies).where(and(eq(t.companies.id, targetCompanyId), eq(t.companies.installationId, a.installationId))).limit(1);
+      if (!company || !company.isActive) throw new NotFoundException('Target company is unavailable.');
+      const [user] = await tx.select({ id: t.users.id, username: t.users.username, isActive: t.users.isActive, mfaEnabled: t.users.mfaEnabled, sessionVersion: t.users.sessionVersion }).from(t.users).where(and(eq(t.users.id, a.userId), eq(t.users.installationId, a.installationId))).limit(1);
+      if (!user || !user.isActive) throw new UnauthorizedException('Account is unavailable.');
+      const [membership] = await tx.select({ id: t.memberships.id }).from(t.memberships).where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.companyId, targetCompanyId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true))).limit(1);
+      if (!membership) throw new ForbiddenException('You do not have an active membership in the target company.');
+      const roles = await tx.select({ mfaRequired: t.roles.mfaRequired }).from(t.membershipRoles).innerJoin(t.roles, and(eq(t.membershipRoles.roleId, t.roles.id), eq(t.membershipRoles.installationId, t.roles.installationId), eq(t.membershipRoles.companyId, t.roles.companyId))).where(and(eq(t.membershipRoles.installationId, a.installationId), eq(t.membershipRoles.companyId, targetCompanyId), eq(t.membershipRoles.membershipId, membership.id)));
+      if ((company.mfaRequired || roles.some((r: any) => r.mfaRequired)) && !user.mfaEnabled) throw new ForbiddenException('Enroll in MFA before switching into this company.');
+      const now = new Date();
+      const rawToken = randomBytes(32).toString('base64url'), expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
+      await tx.insert(t.sessions).values({ installationId: a.installationId, companyId: targetCompanyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt });
+      await this.audit(tx, { ...a, companyId: targetCompanyId }, 'auth.company.switched', { fromCompanyId: a.companyId, toCompanyId: targetCompanyId });
+      return { cookieValue: this.signPayload({ v: 1, i: a.installationId, c: targetCompanyId, u: user.id, t: rawToken }), user: { id: user.id, username: user.username }, companyId: targetCompanyId, expiresAt };
+    });
+  }
   async listSessions(a: AuthenticatedSession): Promise<Array<{ id: string; createdAt: Date; expiresAt: Date; isCurrent: boolean }>> {
     const t = this.tables; return this.database.withTenantScope(a, async (tx) => (await tx.select({ id: t.sessions.id, createdAt: t.sessions.createdAt, expiresAt: t.sessions.expiresAt }).from(t.sessions).where(and(eq(t.sessions.installationId, a.installationId), eq(t.sessions.companyId, a.companyId), eq(t.sessions.userId, a.userId), isNull(t.sessions.revokedAt), gt(t.sessions.expiresAt, new Date()))).orderBy(desc(t.sessions.createdAt)).limit(100)).map((r: any) => ({ ...r, isCurrent: r.id === a.sessionId })));
   }
@@ -130,11 +173,26 @@ export class AuthService {
   private get mfaEncryptionKey(): string { const key = process.env.MFC_MFA_ENCRYPTION_KEY ?? ''; assertTotpEncryptionKey(key); return key; }
   private hashRecoveryCode(code: string): string { const normalized = code.replace(/-/g, '').toLowerCase(); return this.hash(/^[0-9a-f]{32}$/.test(normalized) ? normalized : `invalid:${code}`); }
   assertCsrf(cookieToken: string | undefined, headerToken: string | undefined): void { if (!cookieToken || !headerToken || cookieToken.length < 32 || headerToken.length !== cookieToken.length) throw new ForbiddenException('CSRF validation failed.'); const a = Buffer.from(cookieToken), b = Buffer.from(headerToken); if (!timingSafeEqual(a, b)) throw new ForbiddenException('CSRF validation failed.'); }
+  assertCsrfRequest(request: { headers?: Record<string, string | string[] | undefined> }, headerToken: string | undefined): void {
+    const originHeader = request.headers?.origin;
+    const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+    if (origin) {
+      const forwardedHost = request.headers?.['x-forwarded-host'];
+      const hostHeader = Array.isArray(forwardedHost) ? forwardedHost[0] : (forwardedHost ?? (Array.isArray(request.headers?.host) ? request.headers?.host[0] : request.headers?.host));
+      const allowedHost = hostHeader?.split(',')[0]?.trim();
+      let originHost = '';
+      try { originHost = new URL(origin).host; } catch { throw new ForbiddenException('CSRF origin validation failed.'); }
+      if (allowedHost && originHost !== allowedHost) throw new ForbiddenException('CSRF origin validation failed.');
+    }
+    const cookieHeader = request.headers?.cookie;
+    const rawCookie = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+    this.assertCsrf(readCookie(rawCookie, this.cookieNames().csrf), headerToken);
+  }
   createCsrfToken(): string { return randomBytes(32).toString('base64url'); }
   cookieNames(): { session: string; csrf: string } { return { session: COOKIE_NAME, csrf: CSRF_COOKIE_NAME }; }
-  sessionCookieOptions(expiresAt: Date): Record<string, unknown> { return { httpOnly: true, secure: true, sameSite: 'strict', path: '/', expires: expiresAt }; }
-  csrfCookieOptions(): Record<string, unknown> { return { httpOnly: false, secure: true, sameSite: 'strict', path: '/', maxAge: 10 * 60 * 1000 }; }
-  clearSessionCookieOptions(): Record<string, unknown> { return { httpOnly: true, secure: true, sameSite: 'strict', path: '/', expires: new Date(0) }; }
+  sessionCookieOptions(expiresAt: Date): Record<string, unknown> { return { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/', expires: expiresAt }; }
+  csrfCookieOptions(): Record<string, unknown> { return { httpOnly: false, secure: true, sameSite: 'none', partitioned: true, path: '/', maxAge: 10 * 60 * 1000 }; }
+  clearSessionCookieOptions(): Record<string, unknown> { return { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/', expires: new Date(0) }; }
   private async consumeIpAttempt(scope: { installationId: string; companyId: string }, clientIp: string): Promise<void> {
     const t = this.tables, now = new Date(), resetAt = new Date(now.getTime() + 300000), ipHash = createHmac('sha256', this.signingSecret).update((clientIp || 'unknown').slice(0, 128)).digest('hex');
     const row = await this.database.withTenantScope(scope, async (tx) => {

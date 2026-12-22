@@ -70,4 +70,24 @@ describe('AccountsService (Drizzle + SQLite integration)', () => {
     const t = database.schema as any; const [token] = await database.db.select().from(t.accountTokens);
     expect(token.consumedAt).toBeNull();
   });
+
+  it('filters audit events and neutralizes CSV formula injection during export', async () => {
+    const t = database.schema as any;
+    await database.db.insert(t.rolePermissions).values({ installationId, companyId, roleId: '44444444-4444-4444-8444-444444444444', permissionCode: 'audit.read' });
+    await database.db.insert(t.auditEvents).values([
+      { installationId, companyId, actorUserId: userId, action: 'rbac.role.created', metadata: { name: '=HYPERLINK("http://evil")' } },
+      { installationId, companyId, actorUserId: userId, action: 'organization.branch.created', metadata: { code: 'HQ' } },
+    ]);
+    const filtered = await service.queryAuditEvents(actor, { action: 'rbac.' });
+    expect(filtered.total).toBe(1);
+    expect(filtered.items[0].actorUsername).toBe('admin');
+
+    const csv = await service.exportAuditEvents(actor, 'csv', { action: 'rbac.' });
+    expect(csv.contentType).toContain('text/csv');
+    expect(csv.body).toContain('""name"":""=HYPERLINK');
+
+    const json = await service.exportAuditEvents(actor, 'json', { search: 'HQ' });
+    expect(json.contentType).toContain('application/json');
+    expect(JSON.parse(json.body)).toHaveLength(1);
+  });
 });
