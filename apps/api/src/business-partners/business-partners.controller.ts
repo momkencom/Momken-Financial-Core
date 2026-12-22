@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { AuthenticatedSession, AuthService } from '../auth/auth.service';
@@ -54,7 +54,6 @@ export class BusinessPartnersController {
 
   private assertKind(kind: string): PartnerKind {
     if (kind !== 'customer' && kind !== 'vendor') {
-      const { BadRequestException } = require('@nestjs/common');
       throw new BadRequestException('Kind must be customer or vendor.');
     }
     return kind;
