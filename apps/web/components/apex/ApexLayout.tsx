@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -36,6 +36,8 @@ export function ApexLayout({ children }: ApexLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lang, setLang] = useState<Language>('en');
   const [isDark, setIsDark] = useState(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuCloseRef = useRef<HTMLButtonElement>(null);
 
   // Sync language with document direction
   useEffect(() => {
@@ -54,6 +56,14 @@ export function ApexLayout({ children }: ApexLayoutProps) {
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    mobileMenuCloseRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => { window.removeEventListener('keydown', handleKeyDown); mobileMenuButtonRef.current?.focus(); };
+  }, [mobileMenuOpen]);
 
   const toggleLanguage = (newLang: Language) => {
     setLang(newLang);
@@ -114,6 +124,8 @@ export function ApexLayout({ children }: ApexLayoutProps) {
             </div>
           )}
           <button
+            type="button"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
             className={`text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 ${
               sidebarCollapsed ? 'hidden' : 'block'
@@ -138,6 +150,7 @@ export function ApexLayout({ children }: ApexLayoutProps) {
                 key={item.href}
                 href={item.href}
                 title={sidebarCollapsed ? item.label : undefined}
+                aria-current={isActive ? 'page' : undefined}
                 className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                   isActive
                     ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold shadow-xs'
@@ -175,9 +188,9 @@ export function ApexLayout({ children }: ApexLayoutProps) {
             {!sidebarCollapsed && (
               <div className="flex-1 overflow-hidden">
                 <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                  admin
+                  {t.appName}
                 </span>
-                <span className="block text-[11px] text-slate-400 truncate">Momken, Inc.</span>
+                <span className="block text-[11px] text-slate-400 truncate">Secure workspace</span>
               </div>
             )}
           </div>
@@ -193,15 +206,20 @@ export function ApexLayout({ children }: ApexLayoutProps) {
         <header className="flex items-center justify-between h-14 px-4 sm:px-6 border-b border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 select-none z-20 shrink-0">
           <div className="flex items-center gap-3">
             <button
+              ref={mobileMenuButtonRef}
+              type="button"
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-navigation-dialog"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden text-slate-600 hover:text-slate-900 dark:text-slate-400"
+              className="md:hidden rounded-md p-1 text-slate-600 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:text-slate-400"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">Momken, Inc.</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{t.appName}</span>
               <span>·</span>
-              <span className="text-slate-500">HQ — Head Office</span>
+              <span className="text-slate-500">ERP workspace</span>
             </div>
           </div>
 
@@ -277,12 +295,13 @@ export function ApexLayout({ children }: ApexLayoutProps) {
               <nav className="flex-1 overflow-y-auto py-4 space-y-1">
                 {navigation.map((item) => {
                   const Icon = item.icon;
-                  const isActive = pathname === item.href;
+                  const isActive = pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
                       onClick={() => setMobileMenuOpen(false)}
+                      aria-current={isActive ? 'page' : undefined}
                       className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium ${
                         isActive
                           ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold'
