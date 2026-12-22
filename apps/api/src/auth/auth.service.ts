@@ -6,11 +6,15 @@ import { assertTotpEncryptionKey, decryptTotpSecret, encryptTotpSecret, generate
 import { DatabaseService } from '../database/database.service';
 import { readCookie } from '../common/cookies';
 const scrypt = promisify(scryptCallback);
-const SESSION_SECONDS = 12 * 60 * 60, LOCKOUT_THRESHOLD = 5, LOCKOUT_MS = 15 * 60 * 1000;
+const DEFAULT_IDLE_SECONDS = 15 * 60;
+const MIN_IDLE_SECONDS = 60;
+const MAX_SESSION_SECONDS = 12 * 60 * 60;
+const LOCKOUT_THRESHOLD = 5, LOCKOUT_MS = 15 * 60 * 1000;
 const COOKIE_NAME = '__Host-MFC.Auth', CSRF_COOKIE_NAME = '__Host-MFC.CSRF';
 const DUMMY_SALT = Buffer.from('mfc-auth-dummy-salt-2026'), DUMMY_HASH = Buffer.from('6a'.repeat(64), 'hex');
 export interface LoginInput { installationId: string; companyId: string; username: string; password: string; totpCode?: string; recoveryCode?: string }
 export interface AuthenticatedSession { installationId: string; companyId: string; userId: string; username: string; sessionId: string }
+export interface SessionTiming { id: string; createdAt: string; expiresAt: string; maxExpiresAt: string; idleTimeoutSeconds: number; idleWarningSeconds: number; serverNow: string }
 interface CookiePayload { v: 1; i: string; c: string; u: string; t: string }
 
 @Injectable()
@@ -19,10 +23,34 @@ export class AuthService {
   private get signingSecret(): string { return process.env.MFC_COOKIE_SIGNING_SECRET ?? ''; }
   private get tables(): any { return this.database.schema; }
 
-  async login(input: LoginInput, clientIp = 'unknown'): Promise<{ cookieValue: string; user: { id: string; username: string }; expiresAt: Date }> {
+  getSessionTimeoutConfig(): { idleTimeoutSeconds: number; idleWarningSeconds: number; maxSessionSeconds: number } {
+    const raw = Number(process.env.MFC_SESSION_IDLE_SECONDS);
+    const idleTimeoutSeconds = Number.isFinite(raw) && raw >= MIN_IDLE_SECONDS
+      ? Math.min(Math.floor(raw), MAX_SESSION_SECONDS)
+      : DEFAULT_IDLE_SECONDS;
+    const idleWarningSeconds = Math.min(120, Math.max(15, Math.floor(idleTimeoutSeconds / 3)));
+    return { idleTimeoutSeconds, idleWarningSeconds, maxSessionSeconds: MAX_SESSION_SECONDS };
+  }
+
+  private buildSessionTiming(session: { id: string; createdAt: Date; expiresAt: Date }, now = new Date()): SessionTiming {
+    const { idleTimeoutSeconds, idleWarningSeconds, maxSessionSeconds } = this.getSessionTimeoutConfig();
+    const maxExpiresAt = new Date(session.createdAt.getTime() + maxSessionSeconds * 1000);
+    return {
+      id: session.id,
+      createdAt: session.createdAt.toISOString(),
+      expiresAt: session.expiresAt.toISOString(),
+      maxExpiresAt: maxExpiresAt.toISOString(),
+      idleTimeoutSeconds,
+      idleWarningSeconds,
+      serverNow: now.toISOString(),
+    };
+  }
+
+  async login(input: LoginInput, clientIp = 'unknown'): Promise<{ cookieValue: string; user: { id: string; username: string }; expiresAt: Date; session: SessionTiming }> {
     this.assertSigningSecret(); await this.consumeIpAttempt(input, clientIp);
     const username = input.username.trim();
     if (!username || username.length > 120 || input.password.length > 256) throw new UnauthorizedException('Invalid credentials.');
+    const { idleTimeoutSeconds } = this.getSessionTimeoutConfig();
     const result = await this.database.withTenantScope(input, async (tx) => {
       const t = this.tables;
       const [user] = await tx.select().from(t.users).where(and(eq(t.users.installationId, input.installationId), eq(t.users.normalizedUsername, username.toUpperCase()))).limit(1);
@@ -37,12 +65,18 @@ export class AuthService {
       if ((company?.mfaRequired || roles.some((r: any) => r.mfaRequired)) && !user.mfaEnabled) return { authenticated: false as const };
       if (user.mfaEnabled && !(await this.verifyLoginMfa(tx, user, input, now))) { await this.recordFailedLogin(tx, user, now); return { authenticated: false as const }; }
       await tx.update(t.users).set({ failedLoginCount: 0, lockedUntil: null }).where(and(eq(t.users.id, user.id), eq(t.users.installationId, input.installationId)));
-      const rawToken = randomBytes(32).toString('base64url'), expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
-      await tx.insert(t.sessions).values({ installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt });
-      return { authenticated: true as const, cookieValue: this.signPayload({ v: 1, i: input.installationId, c: input.companyId, u: user.id, t: rawToken }), user: { id: user.id, username: user.username }, expiresAt };
+      const rawToken = randomBytes(32).toString('base64url'), expiresAt = new Date(now.getTime() + idleTimeoutSeconds * 1000);
+      const [createdSession] = await tx.insert(t.sessions).values({ installationId: input.installationId, companyId: input.companyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt }).returning({ id: t.sessions.id, createdAt: t.sessions.createdAt, expiresAt: t.sessions.expiresAt });
+      return {
+        authenticated: true as const,
+        cookieValue: this.signPayload({ v: 1, i: input.installationId, c: input.companyId, u: user.id, t: rawToken }),
+        user: { id: user.id, username: user.username },
+        expiresAt,
+        session: this.buildSessionTiming(createdSession, now),
+      };
     });
     if (!result.authenticated) throw new UnauthorizedException('Invalid credentials.');
-    return { cookieValue: result.cookieValue, user: result.user, expiresAt: result.expiresAt };
+    return { cookieValue: result.cookieValue, user: result.user, expiresAt: result.expiresAt, session: result.session };
   }
 
   async authenticate(cookieValue: string | undefined): Promise<AuthenticatedSession> {
@@ -67,6 +101,7 @@ export class AuthService {
       const permRows = await tx.select({ code: t.rolePermissions.permissionCode }).from(t.memberships).innerJoin(t.membershipRoles, and(eq(t.membershipRoles.membershipId, t.memberships.id), eq(t.membershipRoles.installationId, t.memberships.installationId), eq(t.membershipRoles.companyId, t.memberships.companyId))).innerJoin(t.rolePermissions, and(eq(t.rolePermissions.roleId, t.membershipRoles.roleId), eq(t.rolePermissions.installationId, t.membershipRoles.installationId), eq(t.rolePermissions.companyId, t.membershipRoles.companyId))).where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.companyId, a.companyId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true)));
       const permissions = Array.from(new Set<string>(permRows.map((p: any) => p.code))).sort();
       const [user] = await tx.select({ mfaEnabled: t.users.mfaEnabled }).from(t.users).where(and(eq(t.users.installationId, a.installationId), eq(t.users.id, a.userId))).limit(1);
+      const [currentSession] = await tx.select({ id: t.sessions.id, createdAt: t.sessions.createdAt, expiresAt: t.sessions.expiresAt }).from(t.sessions).where(and(eq(t.sessions.id, a.sessionId), eq(t.sessions.installationId, a.installationId), eq(t.sessions.companyId, a.companyId), eq(t.sessions.userId, a.userId))).limit(1);
       return {
         user: { id: a.userId, username: a.username, mfaEnabled: Boolean(user?.mfaEnabled) },
         installationId: a.installationId,
@@ -77,12 +112,64 @@ export class AuthService {
         roles,
         permissions,
         isAdministrator: roles.some((r: any) => Boolean(r.isSystem)),
+        session: currentSession ? this.buildSessionTiming(currentSession) : null,
       };
     });
   }
-  async switchCompany(a: AuthenticatedSession, targetCompanyId: string): Promise<{ cookieValue: string; user: { id: string; username: string }; companyId: string; expiresAt: Date }> {
+  async extendSession(a: AuthenticatedSession, cookieValue?: string): Promise<{ cookieValue: string; expiresAt: Date; session: SessionTiming }> {
     this.assertSigningSecret();
     const t = this.tables;
+    const { idleTimeoutSeconds, maxSessionSeconds } = this.getSessionTimeoutConfig();
+    const expectedTokenHash = cookieValue ? this.hash(this.readPayload(cookieValue).t) : null;
+    return this.database.withTenantScope(a, async (tx) => {
+      const now = new Date();
+      const [row] = await tx
+        .select({ session: t.sessions, version: t.users.sessionVersion, userActive: t.users.isActive })
+        .from(t.sessions)
+        .innerJoin(t.users, and(eq(t.sessions.userId, t.users.id), eq(t.sessions.installationId, t.users.installationId)))
+        .where(and(eq(t.sessions.id, a.sessionId), eq(t.sessions.installationId, a.installationId), eq(t.sessions.companyId, a.companyId), eq(t.sessions.userId, a.userId), isNull(t.sessions.revokedAt), gt(t.sessions.expiresAt, now)))
+        .limit(1);
+      if (!row || !row.userActive || row.session.sessionVersion !== row.version) {
+        throw new UnauthorizedException('Session is invalid or expired.');
+      }
+      if (expectedTokenHash && row.session.tokenHash !== expectedTokenHash) {
+        throw new UnauthorizedException('Session token has already been rotated or revoked.');
+      }
+      const [membership] = await tx
+        .select({ id: t.memberships.id })
+        .from(t.memberships)
+        .where(and(eq(t.memberships.installationId, a.installationId), eq(t.memberships.companyId, a.companyId), eq(t.memberships.userId, a.userId), eq(t.memberships.isActive, true)))
+        .limit(1);
+      if (!membership) throw new UnauthorizedException('Session is invalid or expired.');
+
+      const maxExpiresAt = new Date(row.session.createdAt.getTime() + maxSessionSeconds * 1000);
+      if (maxExpiresAt <= now) {
+        throw new UnauthorizedException('Maximum session lifetime reached. Please sign in again.');
+      }
+      const nextExpiresAt = new Date(Math.min(now.getTime() + idleTimeoutSeconds * 1000, maxExpiresAt.getTime()));
+      const rawToken = randomBytes(32).toString('base64url');
+      const whereClause = expectedTokenHash
+        ? and(eq(t.sessions.id, a.sessionId), eq(t.sessions.installationId, a.installationId), eq(t.sessions.companyId, a.companyId), eq(t.sessions.userId, a.userId), eq(t.sessions.tokenHash, expectedTokenHash), isNull(t.sessions.revokedAt))
+        : and(eq(t.sessions.id, a.sessionId), eq(t.sessions.installationId, a.installationId), eq(t.sessions.companyId, a.companyId), eq(t.sessions.userId, a.userId), isNull(t.sessions.revokedAt));
+      const [updated] = await tx
+        .update(t.sessions)
+        .set({ tokenHash: this.hash(rawToken), expiresAt: nextExpiresAt })
+        .where(whereClause)
+        .returning({ id: t.sessions.id, createdAt: t.sessions.createdAt, expiresAt: t.sessions.expiresAt });
+      if (!updated) throw new UnauthorizedException('Session is invalid or expired.');
+
+      await this.audit(tx, a, 'auth.session.extended', { sessionId: a.sessionId, expiresAt: nextExpiresAt.toISOString() });
+      return {
+        cookieValue: this.signPayload({ v: 1, i: a.installationId, c: a.companyId, u: a.userId, t: rawToken }),
+        expiresAt: nextExpiresAt,
+        session: this.buildSessionTiming(updated, now),
+      };
+    });
+  }
+  async switchCompany(a: AuthenticatedSession, targetCompanyId: string): Promise<{ cookieValue: string; user: { id: string; username: string }; companyId: string; expiresAt: Date; session: SessionTiming }> {
+    this.assertSigningSecret();
+    const t = this.tables;
+    const { idleTimeoutSeconds } = this.getSessionTimeoutConfig();
     return this.database.withTenantScope({ installationId: a.installationId, companyId: targetCompanyId }, async (tx) => {
       const [company] = await tx.select({ id: t.companies.id, isActive: t.companies.isActive, mfaRequired: t.companies.mfaRequired }).from(t.companies).where(and(eq(t.companies.id, targetCompanyId), eq(t.companies.installationId, a.installationId))).limit(1);
       if (!company || !company.isActive) throw new NotFoundException('Target company is unavailable.');
@@ -93,10 +180,10 @@ export class AuthService {
       const roles = await tx.select({ mfaRequired: t.roles.mfaRequired }).from(t.membershipRoles).innerJoin(t.roles, and(eq(t.membershipRoles.roleId, t.roles.id), eq(t.membershipRoles.installationId, t.roles.installationId), eq(t.membershipRoles.companyId, t.roles.companyId))).where(and(eq(t.membershipRoles.installationId, a.installationId), eq(t.membershipRoles.companyId, targetCompanyId), eq(t.membershipRoles.membershipId, membership.id)));
       if ((company.mfaRequired || roles.some((r: any) => r.mfaRequired)) && !user.mfaEnabled) throw new ForbiddenException('Enroll in MFA before switching into this company.');
       const now = new Date();
-      const rawToken = randomBytes(32).toString('base64url'), expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
-      await tx.insert(t.sessions).values({ installationId: a.installationId, companyId: targetCompanyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt });
+      const rawToken = randomBytes(32).toString('base64url'), expiresAt = new Date(now.getTime() + idleTimeoutSeconds * 1000);
+      const [createdSession] = await tx.insert(t.sessions).values({ installationId: a.installationId, companyId: targetCompanyId, userId: user.id, tokenHash: this.hash(rawToken), sessionVersion: user.sessionVersion ?? 0, expiresAt }).returning({ id: t.sessions.id, createdAt: t.sessions.createdAt, expiresAt: t.sessions.expiresAt });
       await this.audit(tx, { ...a, companyId: targetCompanyId }, 'auth.company.switched', { fromCompanyId: a.companyId, toCompanyId: targetCompanyId });
-      return { cookieValue: this.signPayload({ v: 1, i: a.installationId, c: targetCompanyId, u: user.id, t: rawToken }), user: { id: user.id, username: user.username }, companyId: targetCompanyId, expiresAt };
+      return { cookieValue: this.signPayload({ v: 1, i: a.installationId, c: targetCompanyId, u: user.id, t: rawToken }), user: { id: user.id, username: user.username }, companyId: targetCompanyId, expiresAt, session: this.buildSessionTiming(createdSession, now) };
     });
   }
   async listSessions(a: AuthenticatedSession): Promise<Array<{ id: string; createdAt: Date; expiresAt: Date; isCurrent: boolean }>> {

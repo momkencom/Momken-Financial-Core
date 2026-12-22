@@ -1,12 +1,16 @@
 import { Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
-import { ApiCookieAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ApiCookieAuth, ApiHeader, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthenticatedSession, AuthService } from '../auth/auth.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { RbacService } from './rbac.service';
 
 class RoleNameDto { @IsString() @MinLength(1) @MaxLength(120) name!: string; }
-class RolePermissionsDto { @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsString({ each: true }) permissionCodes!: string[]; }
+class RolePermissionsDto {
+  @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsString({ each: true }) permissionCodes!: string[];
+  @ApiPropertyOptional({ description: 'Current user password, required when changing sensitive permissions or editing a role assigned to active members.' })
+  @IsOptional() @IsString() @MaxLength(256) currentPassword?: string;
+}
 class MembershipRolesDto { @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsUUID('all', { each: true }) roleIds!: string[]; }
 class UserStatusDto { @IsBoolean() isActive!: boolean; }
 class MfaPolicyDto { @IsBoolean() required!: boolean; }
@@ -68,10 +72,10 @@ export class RbacController {
 
   @Put('roles/:roleId/permissions')
   @ApiHeader({ name: 'x-mfc-csrf', required: true })
-  @ApiOperation({ summary: 'Replace permissions granted to a custom role' })
+  @ApiOperation({ summary: 'Replace permissions granted to a custom role (requires password re-verification for sensitive changes)' })
   replaceRolePermissions(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('roleId', new ParseUUIDPipe()) roleId: string, @Body() body: RolePermissionsDto) {
     this.auth.assertCsrfRequest(req, csrf);
-    return this.rbac.replaceRolePermissions(req.auth as AuthenticatedSession, roleId, body.permissionCodes);
+    return this.rbac.replaceRolePermissions(req.auth as AuthenticatedSession, roleId, body.permissionCodes, body.currentPassword);
   }
 
   @Get('permissions')

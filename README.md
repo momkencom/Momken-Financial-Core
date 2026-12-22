@@ -8,10 +8,10 @@ On-premise-first financial platform designed for one customer installation, supp
 - ORM and migrations: Drizzle ORM + Drizzle Kit
 - Development database: local SQLite via libSQL (auto-migrated on startup; no Docker required)
 - Production database: PostgreSQL 18 with transaction-scoped tenant context and RLS
-- Admin Console: Built-in web console served at `/` (guided first-install bootstrap, sign-in, TOTP MFA, session management, organization CRUD, users/roles/permissions RBAC, and audit log filtering/export)
+- Admin Console: Mobile-first web console served at `/` (guided first-install bootstrap, sign-in, TOTP MFA, session management, organization CRUD, users/roles/permissions RBAC with password re-verification for sensitive changes, and audit log filtering/export)
 - API Reference: Interactive Swagger / OpenAPI documentation at `/api/docs` (JSON spec at `/api/docs-json`)
 - Identity: locally operated MFC Identity service; no Keycloak
-- Authorization: company-scoped RBAC + MFA enforcement policies
+- Authorization: company-scoped RBAC + mandatory MFA enforcement policies + password re-verification for sensitive permission matrix changes
 - Deployment: Docker Compose
 - Architecture: Modular Monolith with transaction-scoped data isolation
 - Local licensing: Ed25519-signed entitlements (planned)
@@ -19,16 +19,16 @@ On-premise-first financial platform designed for one customer installation, supp
 
 ## Repository status
 
-The .NET backend has been retired and removed. The NestJS + Drizzle ORM backend is the active implementation baseline and serves the built-in admin web console at `/`.
+The .NET backend and Prisma persistence layer have been retired and removed. The NestJS + Drizzle ORM backend is the active implementation baseline and serves the built-in mobile-first admin web console at `/`.
 
 Implemented modules (backed by Drizzle ORM on both SQLite for development and PostgreSQL for production):
 
 - **Health**: `/api/health/live` and `/api/health/ready`
-- **First-install Bootstrap**: CLI (`bootstrap:provision`) and guided web setup (`/api/bootstrap/status`, `/api/bootstrap/initialize`, permanently locked once initialized)
-- **Authentication & Sessions**: double-submit CSRF + Origin validation, rate-limited login, partitioned `HttpOnly` signed session cookies, active company switching, session listing/revocation, TOTP MFA enrollment, recovery codes, and account lockout
+- **First-install Bootstrap**: CLI (`npm run bootstrap:provision --workspace=apps/api`) and guided web setup (`/api/bootstrap/status`, `/api/bootstrap/initialize`, permanently locked once initialized)
+- **Authentication & Sessions**: double-submit CSRF (`x-mfc-csrf`) + Origin validation, rate-limited login, partitioned `HttpOnly` signed session cookies, active company switching, session listing/revocation, TOTP MFA enrollment, recovery code rotation, and account lockout
 - **Organization**: tenant-scoped CRUD APIs for companies, legal entities, and branches (`/api/organization/*`)
-- **RBAC & MFA Policies**: custom roles, permission catalog, membership status/role management, company and role mandatory MFA policies (`/api/rbac/*`), with CSRF protection on all mutations
-- **Accounts & Audit**: user invitations, password activation/reset/change, and company-scoped audit event filtering plus CSV/JSON export (`/api/accounts/*`)
+- **RBAC & MFA Policies**: custom roles, permission catalog, membership status/role management, company and role mandatory MFA policies (`/api/rbac/*`), CSRF protection on all mutations, and server-side current-password re-verification before saving sensitive permission matrix changes
+- **Accounts & Audit**: user invitations, password activation/reset/change, and company-scoped audit event filtering plus formula-safe CSV/JSON export (`/api/accounts/*`)
 - **OpenAPI / Swagger**: interactive API documentation at `/api/docs`
 
 Accounting ledger modules (chart of accounts, journal entries, fiscal periods) and licensing are planned for subsequent iterations. No production-readiness or financial certification is implied.
@@ -38,6 +38,8 @@ Accounting ledger modules (chart of accounts, journal entries, fiscal periods) a
 - [Architecture](docs/architecture/overview.md)
 - [Security baseline](docs/security/baseline.md)
 - [Infrastructure](docs/operations/infrastructure.md)
+- [Database operations](docs/operations/database.md)
+- [Docker Compose operations](docs/operations/docker-compose.md)
 - [Foundation acceptance](docs/operations/foundation-acceptance.md)
 - [Secure first-install bootstrap](docs/operations/initial-bootstrap.md)
 - [Role-based access control](docs/security/rbac.md)
@@ -53,7 +55,15 @@ npm install
 npm run dev
 ```
 
-On first run against an empty SQLite database, the API automatically applies the Drizzle SQLite schema migration and serves the guided first-install setup screen at `/`. Interactive API documentation is available at `/api/docs`.
+Verification scripts:
+
+```bash
+npm run build
+npm run lint
+npm test
+```
+
+On first run against an empty SQLite database (defaults to a local file when `DATABASE_URL` is unset in non-production), the API automatically applies the Drizzle SQLite schema migration and serves the guided first-install setup screen at `/`. Interactive API documentation is available at `/api/docs`.
 
 PostgreSQL production migrations are generated/applied explicitly using `npm run db:generate:postgres --workspace=apps/api` and `npm run db:migrate:postgres --workspace=apps/api` with an appropriately privileged migration connection; the API runtime must use the restricted `mfc_app` login with `mfc_runtime` role.
 
@@ -62,7 +72,9 @@ Never commit secrets, customer data, signing private keys, database dumps, or pr
 ## Security operations
 
 - [Secure first-install provisioning](docs/security/initial-provisioning.md)
+- [Installation scope](docs/security/installation-scope.md)
 - [Local authentication and session security](docs/security/authentication.md)
+- [Local identity data protection](docs/security/local-identity-data.md)
 - [RBAC management API and security invariants](docs/security/rbac-management.md)
 - [Account lifecycle, invitations, password reset and audit events](docs/security/account-lifecycle.md)
 - [Multi-factor authentication (TOTP)](docs/security/mfa.md)

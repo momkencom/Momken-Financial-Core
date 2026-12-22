@@ -152,4 +152,41 @@ describe('AuthService (Drizzle + SQLite integration)', () => {
     await expect(service.confirmMfaEnrollment(actor, code)).rejects.toBeInstanceOf(ForbiddenException);
     expect(() => service.assertCsrf('cookie-token', 'different-token')).toThrow(ForbiddenException);
   });
+
+  it('rotates session token, extends expiresAt, rejects prior cookie replay, and records audit event', async () => {
+    process.env.MFC_SESSION_IDLE_SECONDS = '120';
+    try {
+      const login = await service.login({ installationId, companyId, username: 'admin', password });
+      expect(login.session.idleTimeoutSeconds).toBe(120);
+      expect(login.session.idleWarningSeconds).toBe(40);
+      const actor = await service.authenticate(login.cookieValue);
+
+      const extended = await service.extendSession(actor, login.cookieValue);
+      expect(extended.cookieValue).not.toBe(login.cookieValue);
+      expect(extended.expiresAt.getTime()).toBeGreaterThanOrEqual(login.expiresAt.getTime());
+
+      // Prior pre-rotation cookie is immediately rejected on authenticate and extendSession
+      await expect(service.authenticate(login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(service.extendSession(actor, login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+
+      // Rotated cookie authenticates cleanly and audit event is recorded
+      const nextActor = await service.authenticate(extended.cookieValue);
+      expect(nextActor.sessionId).toBe(actor.sessionId);
+
+      const t = database.schema as any;
+      const events = await database.db.select().from(t.auditEvents);
+      expect(events.some((event: any) => event.action === 'auth.session.extended')).toBe(true);
+    } finally {
+      delete process.env.MFC_SESSION_IDLE_SECONDS;
+    }
+  });
+
+  it('refuses extending a session once the 12-hour maximum lifetime has elapsed', async () => {
+    const login = await service.login({ installationId, companyId, username: 'admin', password });
+    const actor = await service.authenticate(login.cookieValue);
+    const t = database.schema as any;
+    const thirteenHoursAgo = new Date(Date.now() - 13 * 60 * 60 * 1000);
+    await database.db.update(t.sessions).set({ createdAt: thirteenHoursAgo }).where(sql`${t.sessions.id} = ${actor.sessionId}`);
+    await expect(service.extendSession(actor, login.cookieValue)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
 });

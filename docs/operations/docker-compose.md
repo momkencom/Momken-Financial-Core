@@ -10,4 +10,4 @@ docker compose --profile manual run --rm migrate
 docker compose up -d api
 ```
 
-The migration profile uses the database administrator connection and the checked-in Drizzle PostgreSQL migrations. The API runtime uses the restricted `mfc_app` login and `mfc_runtime` role. Never give the API container the administrator credentials.
+The migration profile uses the database administrator connection and the checked-in Drizzle PostgreSQL migrations. The API runtime uses the restricted `mfc_app` login and `mfc_runtime` role and serves the admin web console at `/` alongside Swagger documentation at `/api/docs`. Never give the API container the administrator credentials, and always provision independent values for `MFC_COOKIE_SIGNING_SECRET`, `MFC_MFA_ENCRYPTION_KEY`, and (when bootstrapping over HTTP) `MFC_BOOTSTRAP_TOKEN`.

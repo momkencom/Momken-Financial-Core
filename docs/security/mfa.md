@@ -1,21 +1,22 @@
 # Multi-factor authentication (TOTP)
 
-MFC supports optional user-enrolled time-based one-time passwords (TOTP, RFC 6238) with six-digit codes and a 30-second period. MFA is enforced for an account after enrollment; it is not yet mandatory by installation or role policy.
+MFC supports user-enrolled time-based one-time passwords (TOTP, RFC 6238) with six-digit codes and a 30-second period, plus optional company-wide and role-level mandatory MFA enforcement policies (see [MFA governance](mfa-governance.md)).
 
 ## Configuration
 
-Set `MFC_MFA_ENCRYPTION_KEY` in the private deployment `.env` file. Generate a separate 32-byte key with `openssl rand -base64 32`. The API validates that the value is canonical base64 for exactly 32 bytes at startup and refuses to start with an invalid key. TOTP seeds are encrypted at rest with AES-256-GCM using a fresh 96-bit nonce and authentication tag. Do not reuse the cookie signing key. Back up this key securely with the database: losing it prevents MFA-enabled users from authenticating, and key rotation requires a planned re-encryption procedure.
+Set `MFC_MFA_ENCRYPTION_KEY` in the private deployment `.env` file. Generate a separate 32-byte key with `openssl rand -base64 32`. The API validates that the value is canonical base64 for exactly 32 bytes at startup and refuses to start with an invalid key in production (in non-production development without a valid key, an ephemeral 32-byte development key is generated at startup). TOTP seeds are encrypted at rest with AES-256-GCM using a fresh 96-bit nonce and authentication tag. Do not reuse the cookie signing key. Back up this key securely with the database: losing it prevents MFA-enabled users from authenticating, and key rotation requires a planned re-encryption procedure.
 
 ## Enrollment and management
 
-All POST requests require the authenticated session and the normal CSRF cookie/header pair.
+All `POST` requests require the authenticated session, `Origin` validation, and the double-submit `__Host-MFC.CSRF` cookie / `x-mfc-csrf` header pair.
 
 - `GET /api/auth/mfa/status` returns whether MFA is enabled and the number of unused recovery codes.
-- `POST /api/auth/mfa/enrollment` requires the current password and creates a pending secret, valid for 10 minutes, and returns the secret and `otpauth://` provisioning URI once. The response is marked `Cache-Control: no-store`; the client can render the URI as a QR code or let the user enter the secret manually. The pending seed is encrypted in the database.
+- `POST /api/auth/mfa/enrollment` requires the current password, creates a pending secret valid for 10 minutes, and returns the secret and `otpauth://` provisioning URI once. The response is marked `Cache-Control: no-store`; the client can display the URI/secret for manual authenticator entry or QR provisioning. The pending seed is encrypted in the database.
 - `POST /api/auth/mfa/enrollment/confirm` accepts `{ "code": "123456" }`. A valid code enables MFA, creates ten random recovery codes, and returns those codes once in a `no-store` response. Store them securely; the API stores only SHA-256 hashes.
-- `POST /api/auth/mfa/disable` accepts the current password and exactly one fresh TOTP code or unused recovery code, so users can recover if their authenticator is unavailable. It disables MFA, invalidates every session by incrementing `session_version`, and marks all remaining recovery codes used.
+- `POST /api/auth/mfa/recovery-codes/regenerate` requires the current password and one fresh TOTP code or unused recovery code, invalidates prior unused recovery codes, and returns ten fresh recovery codes once in a `no-store` response.
+- `POST /api/auth/mfa/disable` accepts the current password and exactly one fresh TOTP code or unused recovery code, so users can recover if their authenticator is unavailable. It is blocked whenever the active company or an assigned role requires MFA; otherwise it disables MFA, invalidates every session by incrementing `session_version`, and marks all remaining recovery codes used.
 
-Enabling or disabling MFA invalidates existing sessions, including the session used for the operation. The user must sign in again.
+Enabling or disabling MFA invalidates existing sessions across all companies via `session_version`, including the session used for the operation. The user must sign in again.
 
 ## Login
 
@@ -28,8 +29,8 @@ A TOTP time step is accepted once only. Verification allows one 30-second step o
 
 ## Storage and isolation
 
-Recovery-code rows contain only hashes, are protected by installation-scoped PostgreSQL RLS, and are consumed atomically. The encrypted TOTP seed and replay-prevention counter live on the installation-scoped user record. Enrollment, enablement, and disablement produce append-only audit events. Raw TOTP seeds and recovery codes are not written to audit metadata.
+Recovery-code rows contain only hashes, are protected by installation-scoped PostgreSQL RLS, and are consumed atomically. The encrypted TOTP seed and replay-prevention counter live on the installation-scoped user record. Enrollment, enablement, recovery-code regeneration, and disablement produce append-only audit events. Raw TOTP seeds and recovery codes are not written to audit metadata.
 
 ## Current boundaries
 
-MFA is user opt-in. Mandatory installation/role policy, recovery-code regeneration without disabling MFA, administrator-assisted recovery, WebAuthn/passkeys, QR image generation by the API, and automated email delivery are not included. Keep recovery codes and the encryption key outside ordinary logs and support tickets.
+Administrator-assisted MFA reset without a recovery code, WebAuthn/passkeys, server-side QR image generation, and automated email delivery remain out of scope. Keep recovery codes and the encryption key outside ordinary logs and support tickets.

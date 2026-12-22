@@ -10,12 +10,12 @@ The backend is a NestJS 11 / TypeScript modular monolith using Drizzle ORM for p
 
 ## Initial bounded contexts
 
-- Identity and Access: users, credentials, MFA (TOTP + recovery codes), sessions, company switching, authorization policies.
-- Tenant and Organization: customer installation, companies, legal entities, branches, organizational context.
+- Identity and Access: users, credentials, MFA (TOTP + recovery codes), sessions, company switching, RBAC authorization policies, and password re-verification for sensitive permission updates.
+- Tenant and Organization: customer installation, companies, legal entities, branches, and CRUD management APIs (`/api/organization/*`).
 - Licensing: signed local entitlements and feature evaluation (planned).
-- Audit: append-only security and business audit records, filtering, and CSV/JSON export.
-- Platform Operations: health, guided first-install bootstrap, configuration, backup/restore coordination, upgrade metadata.
-- API & Admin Console: versioned REST endpoints, interactive OpenAPI/Swagger documentation at `/api/docs`, and built-in admin web console at `/`.
+- Audit: append-only security and business audit records, filtering, and formula-neutralized CSV/JSON export.
+- Platform Operations: health, CLI and guided web first-install bootstrap, configuration, backup/restore coordination, upgrade metadata.
+- API & Admin Console: REST endpoints, interactive OpenAPI/Swagger documentation at `/api/docs`, and the built-in mobile-first admin web console at `/`.
 
 Accounting domains will be introduced in MFC-PLAN-02, not prematurely implemented in the platform foundation.
 
@@ -26,15 +26,16 @@ A customer installation has its own PostgreSQL deployment in production (or loca
 ## Security boundaries
 
 - No secrets in source control or container images.
-- Signing keys are separate from the application database.
+- Signing and MFA encryption keys are separate from the application database.
 - External integrations receive distinct identities and narrowly scoped permissions.
 - Authentication and authorization are separate concerns.
+- Sensitive RBAC permission matrix changes require a security confirmation dialog and server-side current-password re-verification.
 - Financially sensitive actions require human-authorized approval workflows.
 - Audit hash chains provide tamper evidence, not protection against a fully compromised host and all signing keys.
 
 ## Deployment
 
-Docker Compose is the baseline deployment. Development, staging, and production are separate environments with separate credentials, databases, keys, and data. Kubernetes may be an optional future deployment profile, not a first-release dependency. The API runtime is bound to loopback on host port 8081 and PostgreSQL is only reachable on the private Compose network.
+Docker Compose is the baseline deployment. Development, staging, and production are separate environments with separate credentials, databases, keys, and data. Kubernetes may be an optional future deployment profile, not a first-release dependency. In local development (`npm run dev`), the API listens on port `3000`; in Node production it defaults to `PORT` (`8080`); in the reference Docker Compose deployment, the API runtime is bound to loopback on host port `8081` and PostgreSQL is only reachable on the private Compose network.
 
 ## Data ownership boundary
 

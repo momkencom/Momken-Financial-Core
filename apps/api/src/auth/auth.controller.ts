@@ -4,6 +4,7 @@ import { IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-valida
 import { AuthService, AuthenticatedSession } from './auth.service';
 import { AuthGuard } from './auth.guard';
 import { AccountsService } from '../accounts/accounts.service';
+import { readCookie } from '../common/cookies';
 
 class AccountTokenDto {
   @IsString() @MinLength(80) @MaxLength(256) token!: string;
@@ -79,7 +80,7 @@ export class AuthController {
     this.auth.assertCsrfRequest(request, csrfHeader);
     const result = await this.auth.login(body, request.ip ?? request.socket?.remoteAddress ?? 'unknown');
     response.cookie(this.auth.cookieNames().session, result.cookieValue, this.auth.sessionCookieOptions(result.expiresAt));
-    return { user: result.user, expiresAt: result.expiresAt.toISOString() };
+    return { user: result.user, expiresAt: result.expiresAt.toISOString(), session: result.session };
   }
 
   @Post('switch-company')
@@ -93,7 +94,22 @@ export class AuthController {
     const result = await this.auth.switchCompany(session, body.companyId);
     await this.auth.logout(session);
     response.cookie(this.auth.cookieNames().session, result.cookieValue, this.auth.sessionCookieOptions(result.expiresAt));
-    return { user: result.user, companyId: result.companyId, expiresAt: result.expiresAt.toISOString() };
+    return { user: result.user, companyId: result.companyId, expiresAt: result.expiresAt.toISOString(), session: result.session };
+  }
+
+  @Post('session/extend')
+  @UseGuards(AuthGuard)
+  @ApiCookieAuth('__Host-MFC.Auth')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Rotate the active session token and extend its idle expiration window' })
+  async extendSession(@Req() request: any, @Headers('x-mfc-csrf') csrfHeader: string, @Res({ passthrough: true }) response: any) {
+    response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    response.setHeader('Pragma', 'no-cache');
+    this.auth.assertCsrfRequest(request, csrfHeader);
+    const rawCookie = readCookie(request.headers?.cookie, this.auth.cookieNames().session);
+    const result = await this.auth.extendSession(request.auth as AuthenticatedSession, rawCookie);
+    response.cookie(this.auth.cookieNames().session, result.cookieValue, this.auth.sessionCookieOptions(result.expiresAt));
+    return { extended: true as const, session: result.session };
   }
 
   @Post('mfa/enrollment')

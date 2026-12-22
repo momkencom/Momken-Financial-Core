@@ -14,8 +14,8 @@ Use Drizzle ORM and Drizzle Kit for all NestJS persistence. Local development us
 - SQLite development must preserve domain behavior and uniqueness/relational constraints where supported, but it is not a substitute for PostgreSQL RLS integration tests.
 - Every tenant-owned read and write must explicitly constrain installation and company identifiers in application queries. PostgreSQL RLS provides an independent enforcement boundary.
 - Do not use Docker for development. Production Docker Compose remains a deployment option only.
-- Do not switch application modules to SQLite until their Prisma data access has been migrated and equivalent tests pass.
+- All application modules (`auth`, `bootstrap`, `accounts`, `rbac`, `organization`, and `health`) operate exclusively on Drizzle ORM with dual SQLite and PostgreSQL schemas.
 
 ## Migration status
 
-The Drizzle dual-dialect adapters, 16-table initial schema declarations, generated migration baselines, and SQLite smoke tests are established. Authentication, bootstrap, accounts, and RBAC services remain on Prisma during staged migration. PostgreSQL migration generation has not yet been applied to a production or persistent database. Schema constraints and RLS parity must be completed and tested before Prisma dependencies or files are removed.
+The Drizzle dual-dialect adapters, 16-table schema declarations, SQLite and PostgreSQL migrations (including `0001_postgres_integrity_rls.sql`), and integration tests across bootstrap, authentication, accounts, organization, and RBAC are complete. Prisma dependencies and files have been removed. PostgreSQL RLS verification (`npm run db:verify:rls --workspace=apps/api`) remains an explicit integration gate whenever deploying against a PostgreSQL environment.

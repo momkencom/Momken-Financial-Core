@@ -1099,6 +1099,66 @@ button:focus-visible, a:focus-visible, .company-select:focus-visible {
   color: var(--warn);
 }
 
+/* Idle Session Timeout Warning Banner */
+.session-banner-slot:empty {
+  display: none;
+}
+
+.session-banner {
+  background: var(--warn-subtle);
+  border-bottom: 1px solid var(--warn-border);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: bannerIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes bannerIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.session-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.session-banner-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.session-banner-countdown {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.session-banner-desc {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.session-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-banner-actions .btn {
+  flex: 1 1 auto;
+}
+
 /* Permission checklist matrix */
 .perm-group {
   margin-bottom: 16px;
@@ -1176,6 +1236,36 @@ button:focus-visible, a:focus-visible, .company-select:focus-visible {
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+}
+
+.perm-diff-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perm-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perm-diff-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.perm-diff-label.grant {
+  color: var(--ok);
+}
+
+.perm-diff-label.revoke {
+  color: var(--danger);
 }
 
 /* Empty & skeleton states */

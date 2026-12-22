@@ -1,7 +1,21 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { and, asc, count, eq, inArray, ne, isNull, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { AuthenticatedSession } from '../auth/auth.service';
+import { verifyScryptPassword } from '../common/password';
+
+export const SENSITIVE_RBAC_PERMISSIONS = new Set<string>([
+  'users.manage',
+  'roles.manage',
+  'organization.manage',
+  'finance.settings.manage',
+  'ledger.accounts.manage',
+  'ledger.periods.manage',
+  'ledger.journals.approve',
+  'ledger.journals.post',
+  'ledger.journals.reverse',
+  'audit.read',
+]);
 
 @Injectable()
 export class RbacService {
@@ -86,17 +100,55 @@ export class RbacService {
     return this.database.withTenantScope(actor, async tx => { await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId); if (role.isSystem) throw new ForbiddenException('System roles cannot be deleted.'); const [assigned] = await tx.select({ value: count() }).from(this.t.membershipRoles).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.roleId, roleId))); if (Number(assigned.value)) throw new ConflictException('Remove this role from all memberships before deleting it.'); await tx.delete(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId))); await tx.delete(this.t.roles).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))); await this.audit(tx, actor, 'rbac.role.deleted', { roleId, name: role.name }); return { deleted: true }; });
   }
 
-  async replaceRolePermissions(actor: AuthenticatedSession, roleId: string, permissionCodes: string[]) {
+  async replaceRolePermissions(actor: AuthenticatedSession, roleId: string, permissionCodes: string[], currentPassword?: string) {
     if (!Array.isArray(permissionCodes) || permissionCodes.length > 100 || permissionCodes.some(code => typeof code !== 'string') || new Set(permissionCodes).size !== permissionCodes.length) throw new BadRequestException('Permission codes must be a unique array of at most 100 values.');
     return this.database.withTenantScope(actor, async tx => {
       await this.requirePermission(tx, actor, 'roles.manage'); const role = await this.findRole(tx, actor, roleId);
       if (role.isSystem) throw new ForbiddenException('Permissions on system roles cannot be changed.');
-      if (permissionCodes.some(code => code === 'roles.manage' || code === 'users.manage')) await this.requireAdministrator(tx, actor);
+      const existingRows = await tx.select({ code: this.t.rolePermissions.permissionCode }).from(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId)));
+      const existingSet = new Set<string>(existingRows.map((row: any) => row.code));
+      const nextSet = new Set<string>(permissionCodes);
+      const addedPermissions = permissionCodes.filter((code) => !existingSet.has(code));
+      const removedPermissions = Array.from(existingSet).filter((code) => !nextSet.has(code));
+      if (
+        permissionCodes.some(code => code === 'roles.manage' || code === 'users.manage') ||
+        removedPermissions.some(code => code === 'roles.manage' || code === 'users.manage')
+      ) {
+        await this.requireAdministrator(tx, actor);
+      }
       const known = permissionCodes.length ? await tx.select({ code: this.t.permissions.code }).from(this.t.permissions).where(inArray(this.t.permissions.code, permissionCodes)) : [];
       if (known.length !== permissionCodes.length) throw new BadRequestException('One or more permission codes are unknown.');
+      const [assignedMembers] = await tx.select({ value: count() }).from(this.t.membershipRoles).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.roleId, roleId)));
+      const assignedMemberCount = Number(assignedMembers?.value ?? 0);
+      const touchedSensitive = [...addedPermissions, ...removedPermissions].filter((code) => SENSITIVE_RBAC_PERMISSIONS.has(code));
+      const isSensitive = touchedSensitive.length > 0 || (assignedMemberCount > 0 && (addedPermissions.length > 0 || removedPermissions.length > 0));
+      if (isSensitive) {
+        if (typeof currentPassword !== 'string' || !currentPassword.length) {
+          throw new ForbiddenException('Password re-verification is required before saving sensitive permission changes.');
+        }
+        const [actorUser] = await tx.select({ passwordHash: this.t.users.passwordHash, isActive: this.t.users.isActive, lockedUntil: this.t.users.lockedUntil }).from(this.t.users).where(and(eq(this.t.users.installationId, actor.installationId), eq(this.t.users.id, actor.userId))).limit(1);
+        const now = new Date();
+        const passwordValid = Boolean(
+          actorUser &&
+          actorUser.isActive &&
+          (!actorUser.lockedUntil || actorUser.lockedUntil <= now) &&
+          (await verifyScryptPassword(currentPassword, actorUser.passwordHash)),
+        );
+        if (!passwordValid) {
+          throw new UnauthorizedException('Current password is incorrect.');
+        }
+      }
       await tx.delete(this.t.rolePermissions).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId)));
       if (permissionCodes.length) await tx.insert(this.t.rolePermissions).values(permissionCodes.map(permissionCode => ({ installationId: actor.installationId, companyId: actor.companyId, roleId, permissionCode })));
-      await this.audit(tx, actor, 'rbac.role.permissions_replaced', { roleId, roleName: role.name, permissionCount: permissionCodes.length });
+      await this.audit(tx, actor, 'rbac.role.permissions_replaced', {
+        roleId,
+        roleName: role.name,
+        permissionCount: permissionCodes.length,
+        addedPermissions,
+        removedPermissions,
+        sensitiveChange: isSensitive,
+        passwordReverified: isSensitive,
+      });
       const [updated] = await tx.select().from(this.t.roles).where(and(eq(this.t.roles.id, roleId), eq(this.t.roles.installationId, actor.installationId), eq(this.t.roles.companyId, actor.companyId))).limit(1);
       const permissions = await tx.select({ permission: this.t.permissions }).from(this.t.rolePermissions).innerJoin(this.t.permissions, eq(this.t.permissions.code, this.t.rolePermissions.permissionCode)).where(and(eq(this.t.rolePermissions.installationId, actor.installationId), eq(this.t.rolePermissions.companyId, actor.companyId), eq(this.t.rolePermissions.roleId, roleId))).orderBy(asc(this.t.rolePermissions.permissionCode));
       return { ...updated, permissions };

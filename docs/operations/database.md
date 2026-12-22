@@ -10,4 +10,5 @@
 - Login IP throttling uses an atomic PostgreSQL upsert under installation scope (shared across its companies); IP addresses are stored only as keyed HMAC digests. Expired rows are pruned during login requests.
 
 - PostgreSQL integrity constraints, forced tenant RLS policies, append-only audit enforcement and runtime grants are installed by the second Drizzle migration (`0001_postgres_integrity_rls.sql`).
-- Validate tenant isolation against dedicated disposable admin/runtime test credentials with `MFC_TEST_ADMIN_URL`, `MFC_TEST_RUNTIME_URL`, then run `npm run db:verify:rls`. This is an integration check and is not part of the SQLite-only development test suite.
+- Validate tenant isolation against dedicated disposable admin/runtime test credentials with `MFC_TEST_ADMIN_URL`, `MFC_TEST_RUNTIME_URL`, then run `npm run db:verify:rls --workspace=apps/api`. This is an integration check and is not part of the SQLite-only development test suite.
+- For zero-Docker local development, when `DATABASE_URL` is unset in non-production (`NODE_ENV=development` or `NODE_ENV=test`), the API uses a local SQLite database via libSQL (`MFC_SQLITE_PATH`, defaulting to `.data/momken-dev.sqlite`) and automatically applies Drizzle SQLite migrations on startup.

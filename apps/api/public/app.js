@@ -46,7 +46,11 @@ const state = {
   loading: {},
   mfaEnrollment: null, // { secret, provisioningUri, expiresAt }
   recoveryCodes: null, // string[]
+  sessionTiming: null, // { id, expiresAtMs, maxExpiresAtMs, idleTimeoutSeconds, idleWarningSeconds, clockOffsetMs, extending, bannerScrolledIntoView }
+  authNotice: '',
 };
+
+let sessionTimerId = null;
 
 const appRoot = document.getElementById('app');
 const toastRoot = document.getElementById('toast-root');
@@ -166,12 +170,212 @@ async function api(path, options = {}) {
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch { json = null; }
   if (!res.ok) {
-    const err = new Error(readErrorMessage(json, `Request failed (${res.status})`));
+    const msg = readErrorMessage(json, `Request failed (${res.status})`);
+    if (res.status === 401 && state.session && path !== '/api/auth/login' && /session is invalid|authentication required|session cookie|maximum session lifetime|rotated or revoked/i.test(msg)) {
+      handleSessionExpired(msg);
+    }
+    const err = new Error(msg);
     err.status = res.status;
     err.payload = json;
     throw err;
   }
   return json;
+}
+
+function fmtCountdown(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function stopSessionTimer() {
+  if (sessionTimerId !== null) {
+    clearInterval(sessionTimerId);
+    sessionTimerId = null;
+  }
+}
+
+function startSessionTimer() {
+  stopSessionTimer();
+  if (!state.sessionTiming) return;
+  sessionTimerId = setInterval(() => {
+    updateSessionBannerDom();
+  }, 1000);
+}
+
+function syncSessionTiming(timing) {
+  if (!timing || !timing.expiresAt) {
+    state.sessionTiming = null;
+    stopSessionTimer();
+    updateSessionBannerDom();
+    return;
+  }
+  const nowMs = Date.now();
+  const serverNowMs = timing.serverNow ? Date.parse(timing.serverNow) : nowMs;
+  const clockOffsetMs = Number.isFinite(serverNowMs) ? serverNowMs - nowMs : 0;
+  state.sessionTiming = {
+    id: timing.id,
+    expiresAtMs: Date.parse(timing.expiresAt),
+    maxExpiresAtMs: Date.parse(timing.maxExpiresAt),
+    idleTimeoutSeconds: Number(timing.idleTimeoutSeconds) || 900,
+    idleWarningSeconds: Number(timing.idleWarningSeconds) || 120,
+    clockOffsetMs,
+    extending: false,
+    bannerScrolledIntoView: false,
+  };
+  startSessionTimer();
+  updateSessionBannerDom();
+}
+
+function handleSessionExpired(reason = 'Your session timed out due to inactivity. Please sign in again.') {
+  if (!state.session) return;
+  stopSessionTimer();
+  state.session = null;
+  state.sessionTiming = null;
+  state.mfaEnrollment = null;
+  state.recoveryCodes = null;
+  state.mobileMenuOpen = false;
+  state.authNotice = reason;
+  closeModal();
+  showToast(reason, 'info');
+  render();
+}
+
+async function signOutCurrentSession(notice = '') {
+  try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
+  stopSessionTimer();
+  state.session = null;
+  state.sessionTiming = null;
+  state.mfaEnrollment = null;
+  state.recoveryCodes = null;
+  state.mobileMenuOpen = false;
+  state.authNotice = notice;
+  await loadBootstrapAndSession();
+  render();
+}
+
+async function extendCurrentSession() {
+  const t = state.sessionTiming;
+  if (!t || t.extending) return;
+  t.extending = true;
+  const bannerBtn = document.getElementById('session-extend-btn');
+  if (bannerBtn) {
+    bannerBtn.disabled = true;
+    bannerBtn.textContent = 'Extending…';
+  }
+  const secBtn = document.getElementById('sec-extend-btn');
+  if (secBtn) {
+    secBtn.disabled = true;
+    secBtn.textContent = 'Extending…';
+  }
+  try {
+    const res = await api('/api/auth/session/extend', { method: 'POST' });
+    syncSessionTiming(res.session);
+    showToast('Session token rotated and extended.', 'ok');
+    if (state.page === 'security') {
+      state.data.sessions = await api('/api/auth/sessions');
+      render();
+    }
+  } catch (err) {
+    if (state.session) showToast(err.message, 'error');
+  } finally {
+    if (state.sessionTiming) state.sessionTiming.extending = false;
+    const latestBannerBtn = document.getElementById('session-extend-btn');
+    if (latestBannerBtn) {
+      latestBannerBtn.disabled = false;
+      latestBannerBtn.textContent = 'Extend Token';
+    }
+    const latestSecBtn = document.getElementById('sec-extend-btn');
+    if (latestSecBtn) {
+      latestSecBtn.disabled = false;
+      latestSecBtn.textContent = 'Extend Token';
+    }
+  }
+}
+
+function updateSessionBannerDom() {
+  const t = state.sessionTiming;
+  const slot = document.getElementById('session-banner-slot');
+  if (!t || !state.session) {
+    if (slot && slot.childElementCount > 0) slot.replaceChildren();
+    return;
+  }
+  const serverNow = Date.now() + t.clockOffsetMs;
+  const remainingMs = t.expiresAtMs - serverNow;
+  if (remainingMs <= 0) {
+    handleSessionExpired();
+    return;
+  }
+  const countdownText = fmtCountdown(remainingMs);
+  const secCountdown = document.getElementById('sec-session-countdown');
+  if (secCountdown) secCountdown.textContent = countdownText;
+
+  if (!slot) return;
+  const warningMs = t.idleWarningSeconds * 1000;
+  if (remainingMs > warningMs) {
+    t.bannerScrolledIntoView = false;
+    if (slot.childElementCount > 0) slot.replaceChildren();
+    return;
+  }
+
+  const canExtend = t.maxExpiresAtMs - serverNow > 5000 && t.maxExpiresAtMs - t.expiresAtMs > 1000;
+  const existingCountdown = document.getElementById('session-banner-countdown');
+  const existingKind = slot.dataset.bannerMode;
+  const nextMode = canExtend ? 'extendable' : 'maxed';
+  if (existingCountdown && existingKind === nextMode) {
+    existingCountdown.textContent = countdownText;
+    return;
+  }
+
+  slot.dataset.bannerMode = nextMode;
+  const banner = h(
+    'div',
+    { className: 'session-banner', role: 'alert', 'aria-live': 'polite' },
+    h(
+      'div',
+      { className: 'session-banner-copy' },
+      h(
+        'div',
+        { className: 'session-banner-title' },
+        h('span', null, canExtend ? 'Idle session expiring soon' : 'Maximum session lifetime reached'),
+        h('span', { className: 'meta-line', 'aria-hidden': 'true' }, '·'),
+        h('span', { id: 'session-banner-countdown', className: 'session-banner-countdown' }, countdownText),
+      ),
+      h(
+        'div',
+        { className: 'session-banner-desc' },
+        canExtend
+          ? 'Extend now to rotate your session token and reset the idle timeout window.'
+          : 'Save your changes and sign in again to start a new session.',
+      ),
+    ),
+    h(
+      'div',
+      { className: 'session-banner-actions' },
+      canExtend
+        ? h('button', {
+            id: 'session-extend-btn',
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            disabled: t.extending,
+            onClick: extendCurrentSession,
+          }, t.extending ? 'Extending…' : 'Extend Token')
+        : null,
+      h('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        onClick: () => signOutCurrentSession(''),
+      }, 'Sign Out'),
+    ),
+  );
+  slot.replaceChildren(banner);
+  if (!t.bannerScrolledIntoView && window.innerWidth < 1024) {
+    t.bannerScrolledIntoView = true;
+    banner.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -364,11 +568,14 @@ async function loadBootstrapAndSession() {
   if (state.boot.initialized) {
     try {
       state.session = await api('/api/auth/me');
+      syncSessionTiming(state.session?.session);
     } catch {
       state.session = null;
+      syncSessionTiming(null);
     }
   } else {
     state.session = null;
+    syncSessionTiming(null);
   }
 }
 
@@ -709,7 +916,9 @@ function renderAuthView() {
             if (mfaType.value === 'totp' && mfaInput.value.trim()) payload.totpCode = mfaInput.value.trim();
             if (mfaType.value === 'recovery' && mfaInput.value.trim()) payload.recoveryCode = mfaInput.value.trim();
             await api('/api/auth/login', { method: 'POST', body: payload });
+            state.authNotice = '';
             state.session = await api('/api/auth/me');
+            syncSessionTiming(state.session?.session);
             state.page = 'overview';
             render();
             await loadPageData('overview');
@@ -792,12 +1001,13 @@ function renderAuthView() {
         { className: 'entry-panel narrow' },
         h('h2', null, state.authTab === 'login' ? 'Sign in' : state.authTab === 'activate' ? 'Activate invitation' : 'Reset password'),
         h('p', { className: 'subtitle' }, installation ? `Installation: ${installation.name}` : 'Authenticate with your company account.'),
+        state.authNotice ? h('div', { className: 'notice warn', style: 'margin-bottom:16px;' }, state.authNotice) : null,
         h(
           'div',
           { className: 'segmented', style: 'margin-bottom:20px;width:100%;' },
-          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'login' ? 'active' : ''}`, onClick: () => { state.authTab = 'login'; render(); } }, 'Sign In'),
-          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'activate' ? 'active' : ''}`, onClick: () => { state.authTab = 'activate'; render(); } }, 'Activate'),
-          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'reset' ? 'active' : ''}`, onClick: () => { state.authTab = 'reset'; render(); } }, 'Reset'),
+          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'login' ? 'active' : ''}`, onClick: () => { state.authTab = 'login'; state.authNotice = ''; render(); } }, 'Sign In'),
+          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'activate' ? 'active' : ''}`, onClick: () => { state.authTab = 'activate'; state.authNotice = ''; render(); } }, 'Activate'),
+          h('button', { type: 'button', style: 'flex:1;', className: `seg-btn ${state.authTab === 'reset' ? 'active' : ''}`, onClick: () => { state.authTab = 'reset'; state.authNotice = ''; render(); } }, 'Reset'),
         ),
         formBody,
       ),
@@ -1240,8 +1450,122 @@ function openRoleNameModal(existing = null) {
   });
 }
 
-function openRolePermissionsModal(role) {
+const SENSITIVE_RBAC_PERMISSIONS = new Set([
+  'users.manage',
+  'roles.manage',
+  'organization.manage',
+  'finance.settings.manage',
+  'ledger.accounts.manage',
+  'ledger.periods.manage',
+  'ledger.journals.approve',
+  'ledger.journals.post',
+  'ledger.journals.reverse',
+  'audit.read',
+]);
+
+function openRolePermissionsSecurityDialog({ role, nextCodes, added, removed, touchedSensitive, memberCount }) {
+  const passwordInput = h('input', {
+    id: 'rbac-reauth-password',
+    type: 'password',
+    required: true,
+    autocomplete: 'current-password',
+    placeholder: 'Enter your current password',
+  });
+  const errBox = h('div', { className: 'notice error', style: 'display:none;' });
+  const submitBtn = h('button', { type: 'submit', form: 'rbac-security-confirm-form', className: 'btn btn-primary' }, 'Verify & Save');
+
+  const reasons = [];
+  if (touchedSensitive.length) {
+    reasons.push(`modifies elevated permissions (${touchedSensitive.join(', ')})`);
+  }
+  if (memberCount > 0) {
+    reasons.push(`affects ${memberCount} currently assigned member${memberCount === 1 ? '' : 's'}`);
+  }
+  const warningText = reasons.length
+    ? `Security confirmation required: this update ${reasons.join(' and ')}. Re-enter your current password to commit these changes.`
+    : 'Security confirmation required: re-enter your current password before applying these RBAC permission changes.';
+
+  const form = h(
+    'form',
+    {
+      id: 'rbac-security-confirm-form',
+      className: 'form-stack',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        errBox.style.display = 'none';
+        const currentPassword = passwordInput.value;
+        if (!currentPassword) {
+          errBox.textContent = 'Enter your current password to confirm these changes.';
+          errBox.style.display = 'block';
+          passwordInput.focus();
+          return;
+        }
+        submitBtn.disabled = true;
+        try {
+          await api(`/api/rbac/roles/${role.id}/permissions`, {
+            method: 'PUT',
+            body: { permissionCodes: nextCodes, currentPassword },
+          });
+          passwordInput.value = '';
+          closeModal();
+          showToast('Sensitive RBAC permissions updated.', 'ok');
+          await loadPageData('users');
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.style.display = 'block';
+          passwordInput.select();
+          passwordInput.focus();
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+    h('div', { className: 'notice warn' }, warningText),
+    (added.length || removed.length)
+      ? h(
+          'div',
+          { className: 'perm-diff-box' },
+          added.length
+            ? h('div', { className: 'perm-diff-row' },
+                h('div', { className: 'perm-diff-label grant' }, `Granting (${added.length})`),
+                h('div', { className: 'mono small' }, added.join(', ')),
+              )
+            : null,
+          removed.length
+            ? h('div', { className: 'perm-diff-row' },
+                h('div', { className: 'perm-diff-label revoke' }, `Revoking (${removed.length})`),
+                h('div', { className: 'mono small' }, removed.join(', ')),
+              )
+            : null,
+        )
+      : null,
+    h('div', { className: 'field' },
+      h('label', { for: 'rbac-reauth-password' }, 'Current password'),
+      passwordInput,
+      h('div', { className: 'hint' }, `Role: ${role.name} · Re-verified on the server before saving.`),
+    ),
+    errBox,
+  );
+
+  openModal({
+    title: 'Confirm sensitive RBAC changes',
+    body: form,
+    footer: [
+      h('button', {
+        type: 'button',
+        className: 'btn btn-secondary',
+        onClick: () => openRolePermissionsModal(role, nextCodes),
+      }, 'Back to Matrix'),
+      submitBtn,
+    ],
+  });
+  setTimeout(() => passwordInput.focus(), 40);
+}
+
+function openRolePermissionsModal(role, initialSelection = null) {
   const granted = new Set((role.permissions || []).map((p) => p.permission.code));
+  const selected = initialSelection ? new Set(initialSelection) : granted;
+  const memberCount = role._count?.memberships ?? 0;
   const grouped = new Map();
   for (const perm of state.data.permissions || []) {
     const mod = perm.module || 'other';
@@ -1253,12 +1577,16 @@ function openRolePermissionsModal(role) {
     h('div', { className: 'perm-group' },
       h('h4', { className: 'perm-group-title' }, mod),
       h('div', { className: 'perm-grid' }, ...list.map((perm) => {
-        const input = h('input', { type: 'checkbox', checked: granted.has(perm.code), disabled: role.isSystem });
+        const isSensitivePerm = SENSITIVE_RBAC_PERMISSIONS.has(perm.code);
+        const input = h('input', { type: 'checkbox', checked: selected.has(perm.code), disabled: role.isSystem });
         boxes.push({ code: perm.code, input });
         return h('label', { className: 'check-row' },
           input,
           h('div', null,
-            h('div', { className: 'check-title mono small' }, perm.code),
+            h('div', { className: 'check-title mono small' },
+              perm.code,
+              isSensitivePerm ? h('span', { className: 'state-warn' }, ' · Sensitive') : null,
+            ),
             h('div', { className: 'check-desc' }, perm.description),
           ),
         );
@@ -1273,21 +1601,41 @@ function openRolePermissionsModal(role) {
       onSubmit: async (e) => {
         e.preventDefault();
         errBox.style.display = 'none';
+        const nextCodes = boxes.filter((b) => b.input.checked).map((b) => b.code);
+        const added = nextCodes.filter((code) => !granted.has(code));
+        const removed = Array.from(granted).filter((code) => !nextCodes.includes(code));
+        const touchedSensitive = [...added, ...removed].filter((code) => SENSITIVE_RBAC_PERMISSIONS.has(code));
+        const isSensitive = touchedSensitive.length > 0 || (memberCount > 0 && (added.length > 0 || removed.length > 0));
+
+        if (isSensitive) {
+          openRolePermissionsSecurityDialog({ role, nextCodes, added, removed, touchedSensitive, memberCount });
+          return;
+        }
+
         try {
           await api(`/api/rbac/roles/${role.id}/permissions`, {
             method: 'PUT',
-            body: { permissionCodes: boxes.filter((b) => b.input.checked).map((b) => b.code) },
+            body: { permissionCodes: nextCodes },
           });
           closeModal();
           showToast('Permissions updated.', 'ok');
           await loadPageData('users');
         } catch (err) {
+          if (err.status === 403 && /password re-verification/i.test(err.message)) {
+            openRolePermissionsSecurityDialog({ role, nextCodes, added, removed, touchedSensitive, memberCount });
+            return;
+          }
           errBox.textContent = err.message;
           errBox.style.display = 'block';
         }
       },
     },
     role.isSystem ? h('div', { className: 'notice', style: 'margin-bottom:14px;' }, 'System role permissions are read-only and cannot be modified.') : null,
+    !role.isSystem ? h('div', { className: 'notice', style: 'margin-bottom:14px;' },
+      memberCount > 0
+        ? `This role is assigned to ${memberCount} active member${memberCount === 1 ? '' : 's'}. Any permission change or modification of Sensitive permissions requires password confirmation.`
+        : 'Adding or revoking permissions marked Sensitive requires password re-verification before saving.',
+    ) : null,
     ...groupsEl,
     errBox,
   );
@@ -1536,6 +1884,7 @@ function renderSecurity() {
                   await api('/api/auth/mfa/disable', { method: 'POST', body });
                   showToast('MFA disabled. Please sign in again.', 'ok');
                   state.session = null;
+                  syncSessionTiming(null);
                   render();
                 },
               });
@@ -1567,6 +1916,7 @@ function renderSecurity() {
             state.mfaEnrollment = null;
             state.recoveryCodes = res.recoveryCodes;
             state.session = await api('/api/auth/me');
+            syncSessionTiming(state.session?.session);
             await loadPageData('security');
             showToast('MFA enabled.', 'ok');
           } catch (err) {
@@ -1624,6 +1974,7 @@ function renderSecurity() {
             await api('/api/accounts/me/password', { method: 'POST', body: { currentPassword: curPass.value, newPassword: newPass.value } });
             showToast('Password changed. Please sign in again.', 'ok');
             state.session = null;
+            syncSessionTiming(null);
             render();
           } catch (err) {
             pwErr.textContent = err.message;
@@ -1713,21 +2064,35 @@ function renderSecurity() {
       pwPanel,
       h('section', { className: 'panel' },
         h('div', { className: 'panel-header' },
-          h('h2', null, 'Active sessions'),
-          sessions.length > 1 ? h('button', {
-            type: 'button',
-            className: 'btn btn-secondary btn-sm',
-            onClick: () => confirmAction({
-              title: 'Revoke other sessions',
-              message: 'Sign out every other active session for your account in this company?',
-              confirmLabel: 'Revoke Others',
-              onConfirm: async () => {
-                const res = await api('/api/auth/sessions/revoke-others', { method: 'POST' });
-                showToast(`Revoked ${res.revokedCount} session(s).`, 'ok');
-                await loadPageData('security');
-              },
-            }),
-          }, 'Revoke Others') : null,
+          h('div', null,
+            h('h2', null, 'Active sessions'),
+            state.sessionTiming ? h('div', { className: 'meta-line', style: 'margin-top:2px;' },
+              `Idle window: ${Math.round(state.sessionTiming.idleTimeoutSeconds / 60)}m · Token expires in `,
+              h('span', { id: 'sec-session-countdown', className: 'mono tabular' }, fmtCountdown(Math.max(0, state.sessionTiming.expiresAtMs - (Date.now() + state.sessionTiming.clockOffsetMs)))),
+            ) : null,
+          ),
+          h('div', { className: 'actions-row' },
+            (state.sessionTiming && state.sessionTiming.maxExpiresAtMs - state.sessionTiming.expiresAtMs > 1000) ? h('button', {
+              id: 'sec-extend-btn',
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: extendCurrentSession,
+            }, 'Extend Token') : null,
+            sessions.length > 1 ? h('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => confirmAction({
+                title: 'Revoke other sessions',
+                message: 'Sign out every other active session for your account in this company?',
+                confirmLabel: 'Revoke Others',
+                onConfirm: async () => {
+                  const res = await api('/api/auth/sessions/revoke-others', { method: 'POST' });
+                  showToast(`Revoked ${res.revokedCount} session(s).`, 'ok');
+                  await loadPageData('security');
+                },
+              }),
+            }, 'Revoke Others') : null,
+          ),
         ),
         sessions.length
           ? renderResponsiveData(
@@ -1936,6 +2301,7 @@ function renderWorkspace() {
             try {
               await api('/api/auth/switch-company', { method: 'POST', body: { companyId: targetId } });
               state.session = await api('/api/auth/me');
+              syncSessionTiming(state.session?.session);
               showToast(`Switched to ${state.session.company?.name || 'selected company'}.`, 'ok');
               await loadPageData(state.page);
             } catch (err) {
@@ -1994,15 +2360,7 @@ function renderWorkspace() {
         h('button', {
           type: 'button',
           className: 'nav-item',
-          onClick: async () => {
-            try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
-            state.session = null;
-            state.mfaEnrollment = null;
-            state.recoveryCodes = null;
-            state.mobileMenuOpen = false;
-            await loadBootstrapAndSession();
-            render();
-          },
+          onClick: () => signOutCurrentSession(''),
         }, svgIcon('logout'), 'Sign Out'),
       ),
     ),
@@ -2034,6 +2392,7 @@ function renderWorkspace() {
           h('span', { className: 'user-meta' }, state.session.user.username),
         ),
       ),
+      h('div', { id: 'session-banner-slot', className: 'session-banner-slot' }),
       h('main', null, mainView),
     ),
     h(
@@ -2070,6 +2429,7 @@ function render() {
     return;
   }
   appRoot.replaceChildren(renderWorkspace());
+  updateSessionBannerDom();
 }
 
 async function init() {
