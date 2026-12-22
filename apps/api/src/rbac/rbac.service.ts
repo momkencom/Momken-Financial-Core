@@ -3,6 +3,7 @@ import { and, asc, count, eq, inArray, ne, isNull, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { AuthenticatedSession } from '../auth/auth.service';
 import { verifyScryptPassword } from '../common/password';
+import { requireAnyPermission, writeCompanyAudit } from '../common/tenant-rbac';
 
 export const SENSITIVE_RBAC_PERMISSIONS = new Set<string>([
   'users.manage',
@@ -81,7 +82,23 @@ export class RbacService {
       const memberships = await tx.select({ membership: this.t.memberships, user: { id: this.t.users.id, username: this.t.users.username, isActive: this.t.users.isActive, mfaEnabled: this.t.users.mfaEnabled, createdAt: this.t.users.createdAt } }).from(this.t.memberships).innerJoin(this.t.users, and(eq(this.t.users.id, this.t.memberships.userId), eq(this.t.users.installationId, this.t.memberships.installationId))).where(and(eq(this.t.memberships.installationId, actor.installationId), eq(this.t.memberships.companyId, actor.companyId))).orderBy(asc(this.t.memberships.createdAt));
       return Promise.all(memberships.map(async (row: any) => {
         const roleLinks = await tx.select({ role: { id: this.t.roles.id, name: this.t.roles.name, isSystem: this.t.roles.isSystem, mfaRequired: this.t.roles.mfaRequired } }).from(this.t.membershipRoles).innerJoin(this.t.roles, and(eq(this.t.roles.id, this.t.membershipRoles.roleId), eq(this.t.roles.installationId, this.t.membershipRoles.installationId), eq(this.t.roles.companyId, this.t.membershipRoles.companyId))).where(and(eq(this.t.membershipRoles.installationId, actor.installationId), eq(this.t.membershipRoles.companyId, actor.companyId), eq(this.t.membershipRoles.membershipId, row.membership.id)));
-        return { ...row.membership, user: row.user, roleLinks };
+        const branchScopeRows = await tx
+          .select({ branchId: this.t.membershipBranchScopes.branchId })
+          .from(this.t.membershipBranchScopes)
+          .where(
+            and(
+              eq(this.t.membershipBranchScopes.installationId, actor.installationId),
+              eq(this.t.membershipBranchScopes.companyId, actor.companyId),
+              eq(this.t.membershipBranchScopes.membershipId, row.membership.id),
+            ),
+          );
+        return {
+          ...row.membership,
+          branchScopeMode: row.membership.branchScopeMode ?? 'ALL',
+          branchIds: branchScopeRows.map((b: any) => b.branchId),
+          user: row.user,
+          roleLinks,
+        };
       }));
     });
   }
@@ -189,6 +206,129 @@ export class RbacService {
     });
   }
 
+  async getMembershipBranchScope(actor: AuthenticatedSession, membershipId: string) {
+    return this.database.withTenantScope(actor, async (tx) => {
+      await requireAnyPermission(tx, this.t, actor, ['roles.read', 'users.read', 'roles.manage']);
+      const membership = await this.findMembership(tx, actor, membershipId);
+      const scopeRows = await tx
+        .select({ branchId: this.t.membershipBranchScopes.branchId })
+        .from(this.t.membershipBranchScopes)
+        .where(
+          and(
+            eq(this.t.membershipBranchScopes.installationId, actor.installationId),
+            eq(this.t.membershipBranchScopes.companyId, actor.companyId),
+            eq(this.t.membershipBranchScopes.membershipId, membershipId),
+          ),
+        );
+      return {
+        membershipId,
+        userId: membership.userId,
+        branchScopeMode: membership.branchScopeMode ?? 'ALL',
+        branchIds: scopeRows.map((row: any) => row.branchId),
+      };
+    });
+  }
+
+  async setMembershipBranchScope(
+    actor: AuthenticatedSession,
+    membershipId: string,
+    branchScopeMode: 'ALL' | 'RESTRICTED',
+    branchIds: string[],
+  ) {
+    if (branchScopeMode !== 'ALL' && branchScopeMode !== 'RESTRICTED') {
+      throw new BadRequestException('branchScopeMode must be ALL or RESTRICTED.');
+    }
+    if (
+      !Array.isArray(branchIds) ||
+      branchIds.length > 100 ||
+      branchIds.some((id) => typeof id !== 'string') ||
+      new Set(branchIds).size !== branchIds.length
+    ) {
+      throw new BadRequestException('branchIds must be a unique array of at most 100 branch IDs.');
+    }
+
+    return this.database.withTenantScope(actor, async (tx) => {
+      await this.requirePermission(tx, actor, 'roles.manage');
+      await this.lockCompany(tx, actor.companyId);
+      const membership = await this.findMembership(tx, actor, membershipId);
+      if (membership.userId === actor.userId && branchScopeMode === 'RESTRICTED') {
+        throw new ForbiddenException('You cannot restrict your own branch access.');
+      }
+      if (membership.roleLinks.some((link: any) => link.role.isSystem) && branchScopeMode === 'RESTRICTED') {
+        throw new ForbiddenException('Administrator memberships must retain ALL branch access.');
+      }
+
+      const normalizedBranchIds = branchScopeMode === 'ALL' ? [] : branchIds;
+      if (normalizedBranchIds.length) {
+        const foundBranches = await tx
+          .select({ id: this.t.branches.id })
+          .from(this.t.branches)
+          .where(
+            and(
+              eq(this.t.branches.installationId, actor.installationId),
+              eq(this.t.branches.companyId, actor.companyId),
+              inArray(this.t.branches.id, normalizedBranchIds),
+            ),
+          );
+        if (foundBranches.length !== normalizedBranchIds.length) {
+          throw new BadRequestException('One or more branches do not belong to the active company.');
+        }
+      }
+
+      await tx
+        .update(this.t.memberships)
+        .set({ branchScopeMode })
+        .where(
+          and(
+            eq(this.t.memberships.id, membershipId),
+            eq(this.t.memberships.installationId, actor.installationId),
+            eq(this.t.memberships.companyId, actor.companyId),
+          ),
+        );
+
+      await tx
+        .delete(this.t.membershipBranchScopes)
+        .where(
+          and(
+            eq(this.t.membershipBranchScopes.installationId, actor.installationId),
+            eq(this.t.membershipBranchScopes.companyId, actor.companyId),
+            eq(this.t.membershipBranchScopes.membershipId, membershipId),
+          ),
+        );
+
+      if (normalizedBranchIds.length) {
+        await tx.insert(this.t.membershipBranchScopes).values(
+          normalizedBranchIds.map((branchId) => ({
+            installationId: actor.installationId,
+            companyId: actor.companyId,
+            membershipId,
+            branchId,
+          })),
+        );
+      }
+
+      await this.audit(
+        tx,
+        actor,
+        'rbac.membership.branch_scope_updated',
+        {
+          membershipId,
+          targetUserId: membership.userId,
+          branchScopeMode,
+          branchCount: normalizedBranchIds.length,
+        },
+        membership.userId,
+      );
+
+      return {
+        membershipId,
+        userId: membership.userId,
+        branchScopeMode,
+        branchIds: normalizedBranchIds,
+      };
+    });
+  }
+
   private async requirePermission(tx: any, actor: AuthenticatedSession, code: string) {
     const rows = await tx.select({ code: this.t.rolePermissions.permissionCode }).from(this.t.memberships)
       .innerJoin(this.t.users, and(eq(this.t.users.id, this.t.memberships.userId), eq(this.t.users.installationId, this.t.memberships.installationId)))
@@ -214,7 +354,7 @@ export class RbacService {
   }
 
   private async findMembership(tx: any, actor: AuthenticatedSession, membershipId: string) {
-    const [membership] = await tx.select({ id: this.t.memberships.id, userId: this.t.memberships.userId, isActive: this.t.memberships.isActive, userMfaEnabled: this.t.users.mfaEnabled }).from(this.t.memberships)
+    const [membership] = await tx.select({ id: this.t.memberships.id, userId: this.t.memberships.userId, isActive: this.t.memberships.isActive, branchScopeMode: this.t.memberships.branchScopeMode, userMfaEnabled: this.t.users.mfaEnabled }).from(this.t.memberships)
       .innerJoin(this.t.users, and(eq(this.t.users.id, this.t.memberships.userId), eq(this.t.users.installationId, this.t.memberships.installationId)))
       .where(and(eq(this.t.memberships.id, membershipId), eq(this.t.memberships.installationId, actor.installationId), eq(this.t.memberships.companyId, actor.companyId))).limit(1);
     if (!membership) throw new NotFoundException('Company membership not found.');
@@ -236,7 +376,15 @@ export class RbacService {
   private async lockCompany(tx: any, companyId: string) {
     if (this.database.dialect === 'postgresql') await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${companyId}))`);
   }
-  private async audit(tx: any, actor: AuthenticatedSession, action: string, metadata: Record<string, unknown>) { await tx.insert(this.t.auditEvents).values({ installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, action, metadata }); }
+  private async audit(
+    tx: any,
+    actor: AuthenticatedSession,
+    action: string,
+    metadata: Record<string, unknown>,
+    targetUserId: string | null = null,
+  ) {
+    await writeCompanyAudit(tx, this.t, actor, action, metadata, targetUserId);
+  }
   private validateRoleName(name: string) { if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) throw new BadRequestException('Role name must contain 1–120 characters.'); return name.trim(); }
   private mapUniqueConflict(error: any) {
     const code = error?.code ?? error?.cause?.code ?? '';

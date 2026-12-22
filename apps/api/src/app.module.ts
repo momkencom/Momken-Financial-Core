@@ -13,10 +13,37 @@ import { AccountsController } from './accounts/accounts.controller';
 import { AccountsService } from './accounts/accounts.service';
 import { OrganizationController } from './organization/organization.controller';
 import { OrganizationService } from './organization/organization.service';
+import { FinanceController } from './finance/finance.controller';
+import { FinanceService } from './finance/finance.service';
+import { LedgerController } from './ledger/ledger.controller';
+import { LedgerService } from './ledger/ledger.service';
+import { LicensingController } from './licensing/licensing.controller';
+import { LicensingService } from './licensing/licensing.service';
 
 @Module({
   imports: [DatabaseModule],
-  controllers: [AppController, BootstrapController, AuthController, RbacController, AccountsController, OrganizationController],
-  providers: [HealthService, BootstrapService, AuthService, AuthGuard, RbacService, AccountsService, OrganizationService],
+  controllers: [
+    AppController,
+    BootstrapController,
+    AuthController,
+    RbacController,
+    AccountsController,
+    OrganizationController,
+    FinanceController,
+    LedgerController,
+    LicensingController,
+  ],
+  providers: [
+    HealthService,
+    BootstrapService,
+    AuthService,
+    AuthGuard,
+    RbacService,
+    AccountsService,
+    OrganizationService,
+    FinanceService,
+    LedgerService,
+    LicensingService,
+  ],
 })
 export class AppModule {}

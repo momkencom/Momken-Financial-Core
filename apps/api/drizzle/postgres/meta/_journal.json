@@ -15,6 +15,34 @@
       "when": 1796600232812,
       "tag": "0001_postgres_integrity_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797904482041,
+      "tag": "0002_funny_tiger_shark",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797904448384,
+      "tag": "0003_ledger_finance_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797904757217,
+      "tag": "0004_panoramic_winter_soldier",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797904757218,
+      "tag": "0005_licensing_audit_branch_abac_rls",
+      "breakpoints": true
     }
   ]
 }

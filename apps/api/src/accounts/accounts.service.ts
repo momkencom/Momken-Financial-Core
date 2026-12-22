@@ -1,16 +1,21 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { and, desc, eq, gt, isNull, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, inArray } from 'drizzle-orm';
 import { AuthenticatedSession } from '../auth/auth.service';
+import { computeAuditEventHash, writeCompanyAudit } from '../common/tenant-rbac';
 import { DatabaseService } from '../database/database.service';
+import { LicensingService } from '../licensing/licensing.service';
 const scrypt = promisify(scryptCallback);
 const INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 
 @Injectable()
 export class AccountsService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    @Optional() private readonly licensing?: LicensingService,
+  ) {}
 
   async invite(actor: AuthenticatedSession, username: string, roleIds: string[]) {
     const normalized = this.normalizeUsername(username);
@@ -18,6 +23,7 @@ export class AccountsService {
     return this.database.withTenantScope(actor, async (tx: any) => {
       const t = this.database.schema as any;
       await this.requirePermission(tx, t, actor, 'users.manage');
+      await this.licensing?.assertEntitlementAvailable(tx, actor.installationId, 'user');
       const [existing] = await tx.select({ id: t.users.id }).from(t.users).where(and(eq(t.users.installationId, actor.installationId), eq(t.users.normalizedUsername, normalized))).limit(1);
       if (existing) throw new ConflictException('This username already exists in the installation.');
       const [company] = await tx.select({ mfaRequired: t.companies.mfaRequired }).from(t.companies).where(and(eq(t.companies.id, actor.companyId), eq(t.companies.installationId, actor.installationId))).limit(1);
@@ -54,7 +60,7 @@ export class AccountsService {
       const passwordHash = await this.passwordHash(password); const now = new Date();
       await tx.update(t.users).set({ passwordHash, isActive: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: (await this.userSessionVersion(tx, t, record.userId)) + 1 }).where(and(eq(t.users.id, record.userId), eq(t.users.installationId, record.installationId)));
       await tx.update(t.sessions).set({ revokedAt: now }).where(and(eq(t.sessions.installationId, record.installationId), eq(t.sessions.companyId, record.companyId), eq(t.sessions.userId, record.userId), isNull(t.sessions.revokedAt)));
-      await tx.insert(t.auditEvents).values({ installationId: record.installationId, companyId: record.companyId, actorUserId: record.userId, targetUserId: record.userId, action: 'account.activated', metadata: {} });
+      await writeCompanyAudit(tx, t, { installationId: record.installationId, companyId: record.companyId, userId: record.userId, username: 'activation', sessionId: 'activation' }, 'account.activated', {}, record.userId);
       return { activated: true as const };
     });
   }
@@ -65,7 +71,7 @@ export class AccountsService {
       const passwordHash = await this.passwordHash(password); const now = new Date();
       await tx.update(t.users).set({ passwordHash, failedLoginCount: 0, lockedUntil: null, sessionVersion: (await this.userSessionVersion(tx, t, record.userId)) + 1 }).where(and(eq(t.users.id, record.userId), eq(t.users.installationId, record.installationId)));
       await tx.update(t.sessions).set({ revokedAt: now }).where(and(eq(t.sessions.installationId, record.installationId), eq(t.sessions.companyId, record.companyId), eq(t.sessions.userId, record.userId), isNull(t.sessions.revokedAt)));
-      await tx.insert(t.auditEvents).values({ installationId: record.installationId, companyId: record.companyId, actorUserId: record.createdByUserId, targetUserId: record.userId, action: 'account.password_reset.completed', metadata: {} });
+      await writeCompanyAudit(tx, t, { installationId: record.installationId, companyId: record.companyId, userId: record.createdByUserId ?? record.userId, username: 'reset', sessionId: 'reset' }, 'account.password_reset.completed', {}, record.userId);
       return { reset: true as const };
     });
   }
@@ -120,6 +126,8 @@ export class AccountsService {
             targetUserId: r.targetUserId,
             targetUsername: r.targetUserId ? (userMap.get(r.targetUserId) ?? null) : null,
             metadata: metaObj,
+            prevHash: r.prevHash ?? null,
+            eventHash: r.eventHash ?? null,
             createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : new Date(r.createdAt).toISOString(),
           };
         })
@@ -141,6 +149,68 @@ export class AccountsService {
     });
   }
 
+  async verifyAuditChain(actor: AuthenticatedSession) {
+    return this.database.withTenantScope(actor, async (tx: any) => {
+      const t = this.database.schema as any;
+      await this.requirePermission(tx, t, actor, 'audit.read');
+      const rows = await tx
+        .select()
+        .from(t.auditEvents)
+        .where(and(eq(t.auditEvents.installationId, actor.installationId), eq(t.auditEvents.companyId, actor.companyId)))
+        .orderBy(asc(t.auditEvents.createdAt), asc(t.auditEvents.id));
+
+      let legacyUnchainedCount = 0;
+      let chainedCount = 0;
+      let expectedPrevHash: string | null = null;
+      const brokenLinks: Array<{ id: string; action: string; reason: string }> = [];
+
+      for (const row of rows) {
+        if (!row.eventHash) {
+          if (chainedCount > 0) {
+            brokenLinks.push({ id: row.id, action: row.action, reason: 'Unchained row appeared after chained audit entries.' });
+          } else {
+            legacyUnchainedCount += 1;
+          }
+          continue;
+        }
+        chainedCount += 1;
+        const metaObj = typeof row.metadata === 'string' ? (() => { try { return JSON.parse(row.metadata); } catch { return {}; } })() : (row.metadata ?? {});
+        const createdAtIso = row.createdAt instanceof Date ? row.createdAt.toISOString() : new Date(row.createdAt).toISOString();
+
+        if ((row.prevHash ?? null) !== expectedPrevHash) {
+          brokenLinks.push({ id: row.id, action: row.action, reason: 'prevHash mismatch against preceding audit event.' });
+        }
+
+        const expectedHash = computeAuditEventHash({
+          id: row.id,
+          installationId: row.installationId,
+          companyId: row.companyId,
+          actorUserId: row.actorUserId ?? null,
+          targetUserId: row.targetUserId ?? null,
+          action: row.action,
+          metadata: metaObj,
+          createdAtIso,
+          prevHash: row.prevHash ?? null,
+        });
+
+        if (row.eventHash !== expectedHash) {
+          brokenLinks.push({ id: row.id, action: row.action, reason: 'eventHash digest mismatch (tampered payload or timestamp).' });
+        }
+        expectedPrevHash = row.eventHash;
+      }
+
+      return {
+        verified: brokenLinks.length === 0,
+        totalEvents: rows.length,
+        chainedCount,
+        legacyUnchainedCount,
+        headHash: expectedPrevHash,
+        hmacKeyConfigured: (process.env.MFC_AUDIT_HMAC_KEY ?? '').trim().length >= 16,
+        brokenLinks,
+      };
+    });
+  }
+
   async exportAuditEvents(actor: AuthenticatedSession, format: 'csv' | 'json', filters: { action?: string; actorUserId?: string; targetUserId?: string; from?: string; to?: string; search?: string } = {}): Promise<{ contentType: string; filename: string; body: string }> {
     const result = await this.queryAuditEvents(actor, { ...filters, limit: 500, offset: 0 });
     const stamp = new Date().toISOString().slice(0, 10);
@@ -152,8 +222,8 @@ export class AccountsService {
       const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
       return `"${neutralized.replace(/"/g, '""')}"`;
     };
-    const header = ['id', 'createdAt', 'action', 'actorUsername', 'actorUserId', 'targetUsername', 'targetUserId', 'metadata'].map(safeCell).join(',');
-    const lines = result.items.map((r: any) => [r.id, r.createdAt, r.action, r.actorUsername, r.actorUserId, r.targetUsername, r.targetUserId, r.metadata].map(safeCell).join(','));
+    const header = ['id', 'createdAt', 'action', 'actorUsername', 'actorUserId', 'targetUsername', 'targetUserId', 'prevHash', 'eventHash', 'metadata'].map(safeCell).join(',');
+    const lines = result.items.map((r: any) => [r.id, r.createdAt, r.action, r.actorUsername, r.actorUserId, r.targetUsername, r.targetUserId, r.prevHash, r.eventHash, r.metadata].map(safeCell).join(','));
     return { contentType: 'text/csv; charset=utf-8', filename: `mfc-audit-events-${stamp}.csv`, body: [header, ...lines].join('\r\n') };
   }
 
@@ -176,7 +246,7 @@ export class AccountsService {
     const rows = await tx.select({ permissionCode: t.rolePermissions.permissionCode }).from(t.memberships).innerJoin(t.users, and(eq(t.users.id, t.memberships.userId), eq(t.users.installationId, t.memberships.installationId))).innerJoin(t.membershipRoles, and(eq(t.membershipRoles.membershipId, t.memberships.id), eq(t.membershipRoles.installationId, t.memberships.installationId), eq(t.membershipRoles.companyId, t.memberships.companyId))).innerJoin(t.roles, and(eq(t.roles.id, t.membershipRoles.roleId), eq(t.roles.installationId, t.membershipRoles.installationId), eq(t.roles.companyId, t.membershipRoles.companyId))).innerJoin(t.rolePermissions, and(eq(t.rolePermissions.roleId, t.roles.id), eq(t.rolePermissions.installationId, t.roles.installationId), eq(t.rolePermissions.companyId, t.roles.companyId))).where(and(eq(t.memberships.installationId, actor.installationId), eq(t.memberships.companyId, actor.companyId), eq(t.memberships.userId, actor.userId), eq(t.memberships.isActive, true), eq(t.users.isActive, true), eq(t.rolePermissions.permissionCode, permissionCode))).limit(1);
     if (!rows.length) throw new ForbiddenException(`Missing permission: ${permissionCode}.`);
   }
-  private async audit(tx: any, t: any, actor: AuthenticatedSession, targetUserId: string, action: string, metadata: Record<string, unknown>) { await tx.insert(t.auditEvents).values({ installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, targetUserId, action, metadata }); }
+  private async audit(tx: any, t: any, actor: AuthenticatedSession, targetUserId: string, action: string, metadata: Record<string, unknown>) { await writeCompanyAudit(tx, t, actor, action, metadata, targetUserId); }
   private async userSessionVersion(tx: any, t: any, userId: string): Promise<number> { const [user] = await tx.select({ sessionVersion: t.users.sessionVersion }).from(t.users).where(eq(t.users.id, userId)).limit(1); return user?.sessionVersion ?? 0; }
   private normalizeUsername(username: string): string { if (typeof username !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{2,119}$/.test(username.trim())) throw new BadRequestException('Username must be 3–120 characters using letters, numbers, dot, underscore or hyphen.'); return username.trim().toUpperCase(); }
   private assertPassword(password: string): void { if (typeof password !== 'string' || password.length < 12 || password.length > 256 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) throw new BadRequestException('Password must be 12–256 characters and include upper-case, lower-case and numeric characters.'); }
@@ -186,3 +256,4 @@ export class AccountsService {
   private isUuid(value: string): boolean { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
   private hash(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 }
+

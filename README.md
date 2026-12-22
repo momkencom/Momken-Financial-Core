@@ -8,13 +8,13 @@ On-premise-first financial platform designed for one customer installation, supp
 - ORM and migrations: Drizzle ORM + Drizzle Kit
 - Development database: local SQLite via libSQL (auto-migrated on startup; no Docker required)
 - Production database: PostgreSQL 18 with transaction-scoped tenant context and RLS
-- Admin Console: Mobile-first web console served at `/` (guided first-install bootstrap, sign-in, TOTP MFA, session management, organization CRUD, users/roles/permissions RBAC with password re-verification for sensitive changes, and audit log filtering/export)
+- Admin Console: Bilingual (EN/AR, LTR/RTL) mobile-first web console served at `/` (guided first-install bootstrap, sign-in, TOTP MFA, idle session warning & token extension, organization CRUD, accounting & ledger workspace, users/roles/branch ABAC/permissions RBAC with password re-verification, local licensing, and tamper-evident audit logs)
 - API Reference: Interactive Swagger / OpenAPI documentation at `/api/docs` (JSON spec at `/api/docs-json`)
 - Identity: locally operated MFC Identity service; no Keycloak
-- Authorization: company-scoped RBAC + mandatory MFA enforcement policies + password re-verification for sensitive permission matrix changes
+- Authorization: company-scoped RBAC + branch-level ABAC scoping (`ALL` / `RESTRICTED`) + mandatory MFA enforcement policies + password re-verification for sensitive permission matrix changes
 - Deployment: Docker Compose
 - Architecture: Modular Monolith with transaction-scoped data isolation
-- Local licensing: Ed25519-signed entitlements (planned)
+- Local licensing: Ed25519-signed offline entitlements (`/api/licensing/*`) with company/user quota enforcement and read/audit-export preservation on expiry
 - Observability: local OpenTelemetry collection; no automatic external telemetry (planned)
 
 ## Repository status
@@ -27,11 +27,13 @@ Implemented modules (backed by Drizzle ORM on both SQLite for development and Po
 - **First-install Bootstrap**: CLI (`npm run bootstrap:provision --workspace=apps/api`) and guided web setup (`/api/bootstrap/status`, `/api/bootstrap/initialize`, permanently locked once initialized)
 - **Authentication & Sessions**: double-submit CSRF (`x-mfc-csrf`) + Origin validation, rate-limited login, partitioned `HttpOnly` signed session cookies, active company switching, session listing/revocation, TOTP MFA enrollment, recovery code rotation, and account lockout
 - **Organization**: tenant-scoped CRUD APIs for companies, legal entities, and branches (`/api/organization/*`)
-- **RBAC & MFA Policies**: custom roles, permission catalog, membership status/role management, company and role mandatory MFA policies (`/api/rbac/*`), CSRF protection on all mutations, and server-side current-password re-verification before saving sensitive permission matrix changes
-- **Accounts & Audit**: user invitations, password activation/reset/change, and company-scoped audit event filtering plus formula-safe CSV/JSON export (`/api/accounts/*`)
+- **RBAC, Branch ABAC & MFA Policies**: custom roles, permission catalog, membership status/role management, branch-level ABAC scoping (`GET`/`PUT /api/rbac/memberships/:membershipId/branches`), company and role mandatory MFA policies (`/api/rbac/*`), CSRF protection on all mutations, and server-side current-password re-verification before saving sensitive permission matrix changes
+- **Accounts & Tamper-Evident Audit**: user invitations, password activation/reset/change, hash-chained company audit events with optional HMAC verification (`GET /api/accounts/audit-events/verify`), and formula-safe CSV/JSON export (`/api/accounts/*`)
+- **Finance & Accounting Ledger**: base currency/decimal settings, fiscal year period generation and lifecycle (`OPEN`/`CLOSED`/`LOCKED`) under `/api/finance/*`; chart of accounts, starter CoA seeding, balanced double-entry journals with maker-checker approval and reversal workflows, Trial Balance, Income Statement (P&L), Balance Sheet, and Account Ledger statements under `/api/ledger/*`
+- **Local Licensing**: Ed25519-signed entitlement installation, quota enforcement, and grace/expiry state evaluation under `/api/licensing/*`
 - **OpenAPI / Swagger**: interactive API documentation at `/api/docs`
 
-Accounting ledger modules (chart of accounts, journal entries, fiscal periods) and licensing are planned for subsequent iterations. No production-readiness or financial certification is implied.
+No production-readiness or statutory financial certification is implied.
 
 ## Documentation
 

@@ -53,7 +53,7 @@ async function bootstrap(): Promise<void> {
 
   const openApiConfig = new DocumentBuilder()
     .setTitle('Momken Financial Core API')
-    .setDescription('Multi-company financial platform core API: guided bootstrap, authentication, TOTP MFA, session management, company-scoped RBAC, organization management, and audit logs.')
+    .setDescription('Multi-company financial platform core API: guided bootstrap, authentication, TOTP MFA, session management, company-scoped RBAC with branch-level ABAC, local Ed25519 licensing, organization management, finance settings, accounting periods, chart of accounts, double-entry journals, financial reports, and tamper-evident audit logs.')
     .setVersion('0.1.0')
     .addCookieAuth('__Host-MFC.Auth', { type: 'apiKey', in: 'cookie', name: '__Host-MFC.Auth' })
     .addApiKey({ type: 'apiKey', in: 'header', name: 'x-mfc-csrf' }, 'x-mfc-csrf')

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { randomBytes, scryptSync } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { UnauthorizedException, ForbiddenException } from '@nestjs/common';
@@ -23,9 +22,7 @@ describe('AuthService (Drizzle + SQLite integration)', () => {
   beforeEach(async () => {
     process.env.NODE_ENV = 'development'; process.env.MFC_SQLITE_PATH = ':memory:';
     process.env.MFC_COOKIE_SIGNING_SECRET = signingSecret; process.env.MFC_MFA_ENCRYPTION_KEY = mfaEncryptionKey;
-    database = new DatabaseService(); service = new AuthService(database);
-    const migration = readFileSync(`${process.cwd()}/drizzle/sqlite/0000_even_black_bolt.sql`, 'utf8');
-    for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) await database.db.run(sql.raw(statement));
+    database = new DatabaseService(); await database.onModuleInit(); service = new AuthService(database);
     const t = database.schema as any;
     await database.db.insert(t.installations).values({ id: installationId, name: 'Test Installation' });
     await database.db.insert(t.companies).values({ id: companyId, installationId, code: 'MAIN', name: 'Main Company' });

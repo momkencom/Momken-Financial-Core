@@ -10,14 +10,13 @@ The backend is a NestJS 11 / TypeScript modular monolith using Drizzle ORM for p
 
 ## Initial bounded contexts
 
-- Identity and Access: users, credentials, MFA (TOTP + recovery codes), sessions, company switching, RBAC authorization policies, and password re-verification for sensitive permission updates.
+- Identity and Access: users, credentials, MFA (TOTP + recovery codes), sessions, company switching, RBAC authorization policies, branch-level ABAC scoping (`ALL` / `RESTRICTED`), and password re-verification for sensitive permission updates.
 - Tenant and Organization: customer installation, companies, legal entities, branches, and CRUD management APIs (`/api/organization/*`).
-- Licensing: signed local entitlements and feature evaluation (planned).
-- Audit: append-only security and business audit records, filtering, and formula-neutralized CSV/JSON export.
+- Finance and Accounting Ledger: company finance settings, fiscal period management (`OPEN`/`CLOSED`/`LOCKED`), Chart of Accounts, balanced double-entry journals with Segregation-of-Duties approval & reversal workflows, Trial Balance, Income Statement (P&L), Balance Sheet, and Account Ledger statements (`/api/finance/*`, `/api/ledger/*`).
+- Licensing: Ed25519-signed offline entitlements, company/user quota checks, and grace/expiry enforcement (`/api/licensing/*`).
+- Audit: append-only hash-chained security and business audit records, integrity verification (`/api/accounts/audit-events/verify`), filtering, and formula-neutralized CSV/JSON export.
 - Platform Operations: health, CLI and guided web first-install bootstrap, configuration, backup/restore coordination, upgrade metadata.
-- API & Admin Console: REST endpoints, interactive OpenAPI/Swagger documentation at `/api/docs`, and the built-in mobile-first admin web console at `/`.
-
-Accounting domains will be introduced in MFC-PLAN-02, not prematurely implemented in the platform foundation.
+- API & Admin Console: REST endpoints, interactive OpenAPI/Swagger documentation at `/api/docs`, and the built-in bilingual (EN/AR) mobile-first admin web console at `/`.
 
 ## Data isolation
 

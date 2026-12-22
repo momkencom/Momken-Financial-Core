@@ -84,6 +84,12 @@ export class AccountsController {
     });
   }
 
+  @Get('audit-events/verify')
+  @ApiOperation({ summary: 'Verify cryptographic hash-chain integrity across company-scoped audit events' })
+  verifyAuditChain(@Req() req: any) {
+    return this.accounts.verifyAuditChain(req.auth as AuthenticatedSession);
+  }
+
   @Get('audit-events/export')
   @ApiOperation({ summary: 'Export filtered company-scoped audit events as CSV or JSON' })
   @ApiQuery({ name: 'format', required: false, enum: ['csv', 'json'] })

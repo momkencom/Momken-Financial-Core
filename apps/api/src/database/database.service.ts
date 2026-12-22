@@ -4,8 +4,8 @@ import { drizzle as drizzleSqlite } from 'drizzle-orm/libsql';
 import { createClient, Client } from '@libsql/client';
 import { drizzle as drizzlePostgres, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import * as sqliteSchema from './schema/sqlite';
 import * as postgresSchema from './schema/postgres';
 import { assertTenantScope, TenantScope } from './tenant-scope';
@@ -58,17 +58,27 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (this.sqlite) {
-      const existing = await this.sqlite.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='installations'");
-      if (existing.rows.length === 0) {
-        const candidates = [
-          resolve(__dirname, '../../drizzle/sqlite/0000_even_black_bolt.sql'),
-          resolve(process.cwd(), 'drizzle/sqlite/0000_even_black_bolt.sql'),
-          resolve(process.cwd(), 'apps/api/drizzle/sqlite/0000_even_black_bolt.sql'),
-        ];
-        const migrationPath = candidates.find((p) => existsSync(p));
-        if (migrationPath) {
-          const migration = readFileSync(migrationPath, 'utf8');
+      const dirCandidates = [
+        resolve(__dirname, '../../drizzle/sqlite'),
+        resolve(process.cwd(), 'drizzle/sqlite'),
+        resolve(process.cwd(), 'apps/api/drizzle/sqlite'),
+      ];
+      const sqliteDir = dirCandidates.find((p) => existsSync(p));
+      if (sqliteDir) {
+        const migrationFiles = readdirSync(sqliteDir)
+          .filter((name) => name.endsWith('.sql'))
+          .sort();
+        for (const file of migrationFiles) {
+          const migration = readFileSync(join(sqliteDir, file), 'utf8');
           for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) {
+            const alterAddMatch = statement.match(/^ALTER TABLE `([^`]+)` ADD `([^`]+)`/i);
+            if (alterAddMatch) {
+              const [, tableName, columnName] = alterAddMatch;
+              const cols = await this.sqlite.execute(`PRAGMA table_info("${tableName}")`);
+              if (cols.rows.some((r: any) => String(r.name) === columnName)) {
+                continue;
+              }
+            }
             const idempotent = statement
               .replace(/^CREATE TABLE (?!IF NOT EXISTS )/i, 'CREATE TABLE IF NOT EXISTS ')
               .replace(/^CREATE UNIQUE INDEX (?!IF NOT EXISTS )/i, 'CREATE UNIQUE INDEX IF NOT EXISTS ')

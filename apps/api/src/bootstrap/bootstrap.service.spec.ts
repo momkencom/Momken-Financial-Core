@@ -16,21 +16,8 @@ describe('BootstrapService (SQLite integration)', () => {
     process.env.MFC_SQLITE_PATH = ':memory:';
     process.env.MFC_BOOTSTRAP_TOKEN = token;
     database = new DatabaseService();
+    await database.onModuleInit();
     service = new BootstrapService(database);
-    const ddl = [
-      `CREATE TABLE installations (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL)`,
-      `CREATE TABLE companies (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, mfa_required INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, UNIQUE(installation_id,code), UNIQUE(installation_id,id))`,
-      `CREATE TABLE legal_entities (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, company_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(installation_id,company_id,code))`,
-      `CREATE TABLE branches (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, company_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(installation_id,company_id,code))`,
-      `CREATE TABLE users (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, username TEXT NOT NULL, normalized_username TEXT NOT NULL, password_hash TEXT, is_active INTEGER NOT NULL DEFAULT 1, failed_login_count INTEGER NOT NULL DEFAULT 0, session_version INTEGER NOT NULL DEFAULT 0, mfa_enabled INTEGER NOT NULL DEFAULT 0, mfa_secret_encrypted TEXT, mfa_pending_secret_encrypted TEXT, mfa_pending_expires_at INTEGER, mfa_last_totp_step INTEGER, locked_until INTEGER, created_at INTEGER NOT NULL, UNIQUE(installation_id,normalized_username), UNIQUE(installation_id,id))`,
-      `CREATE TABLE memberships (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, company_id TEXT NOT NULL, user_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, UNIQUE(installation_id,company_id,user_id))`,
-      `CREATE TABLE permissions (code TEXT PRIMARY KEY, description TEXT NOT NULL, module TEXT NOT NULL)`,
-      `CREATE TABLE roles (id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, company_id TEXT NOT NULL, name TEXT NOT NULL, is_system INTEGER NOT NULL DEFAULT 0, mfa_required INTEGER NOT NULL DEFAULT 0, UNIQUE(installation_id,company_id,name))`,
-      `CREATE TABLE role_permissions (installation_id TEXT NOT NULL, company_id TEXT NOT NULL, role_id TEXT NOT NULL, permission_code TEXT NOT NULL, UNIQUE(installation_id,company_id,role_id,permission_code))`,
-      `CREATE TABLE membership_roles (installation_id TEXT NOT NULL, company_id TEXT NOT NULL, membership_id TEXT NOT NULL, role_id TEXT NOT NULL, UNIQUE(installation_id,company_id,membership_id,role_id))`,
-      `CREATE TABLE bootstrap_states (installation_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, consumed_at INTEGER, created_at INTEGER NOT NULL)`,
-    ];
-    for (const statement of ddl) await database.db.run(sql.raw(statement));
   });
   afterEach(async () => {
     await database.onModuleDestroy();

@@ -1,0 +1,307 @@
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import {
+  LayoutDashboard,
+  BookOpen,
+  Building2,
+  Users,
+  ShieldCheck,
+  History,
+  Grid3X3,
+  ExternalLink,
+  LogOut,
+  Menu,
+  X,
+  Languages,
+  Moon,
+  Sun,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ApexSessionWarning } from './ApexSessionWarning';
+import { translations, Language } from '@/lib/i18n';
+
+export interface ApexLayoutProps {
+  children: React.ReactNode;
+}
+
+export function ApexLayout({ children }: ApexLayoutProps) {
+  const pathname = usePathname();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [lang, setLang] = useState<Language>('en');
+  const [isDark, setIsDark] = useState(false);
+
+  // Sync language with document direction
+  useEffect(() => {
+    const savedLang = (localStorage.getItem('mfc_lang') as Language) || 'en';
+    setLang(savedLang);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = savedLang;
+      document.documentElement.dir = savedLang === 'ar' ? 'rtl' : 'ltr';
+    }
+
+    const savedTheme = localStorage.getItem('mfc_theme');
+    if (savedTheme === 'dark') {
+      setIsDark(true);
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.add('dark');
+      }
+    }
+  }, []);
+
+  const toggleLanguage = (newLang: Language) => {
+    setLang(newLang);
+    localStorage.setItem('mfc_lang', newLang);
+    document.documentElement.lang = newLang;
+    document.documentElement.dir = newLang === 'ar' ? 'rtl' : 'ltr';
+  };
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      if (next) {
+        document.documentElement.classList.add('dark');
+        localStorage.setItem('mfc_theme', 'dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+        localStorage.setItem('mfc_theme', 'light');
+      }
+      return next;
+    });
+  };
+
+  const t = translations[lang];
+
+  const navigation = [
+    { label: t.overview, href: '/', icon: LayoutDashboard },
+    { label: t.accountingLedger, href: '/ledger', icon: BookOpen },
+    { label: t.interactiveGridDemo, href: '/interactive-grid', icon: Grid3X3 },
+    { label: t.organization, href: '/organization', icon: Building2 },
+    { label: t.usersRoles, href: '/users', icon: Users },
+    { label: t.securityMfa, href: '/security', icon: ShieldCheck },
+    { label: t.auditLog, href: '/audit', icon: History },
+  ];
+
+  return (
+    <div className="flex h-screen w-full overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* 1. Desktop Sidebar */}
+      <aside
+        className={`hidden md:flex flex-col border-e border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 transition-all duration-300 z-30 select-none ${
+          sidebarCollapsed ? 'w-16' : 'w-64'
+        }`}
+      >
+        {/* Brand Lockup */}
+        <div className="flex items-center justify-between h-14 px-4 border-b border-slate-100 dark:border-slate-800/80">
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2.5 overflow-hidden">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white font-bold text-xs shadow-xs">
+                M
+              </div>
+              <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                {t.appName}
+              </span>
+            </div>
+          )}
+          {sidebarCollapsed && (
+            <div className="mx-auto flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white font-bold text-xs shadow-xs">
+              M
+            </div>
+          )}
+          <button
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            className={`text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 ${
+              sidebarCollapsed ? 'hidden' : 'block'
+            }`}
+          >
+            {lang === 'ar' ? (
+              <ChevronRight className="h-4 w-4" />
+            ) : (
+              <ChevronLeft className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        {/* Navigation list */}
+        <nav className="flex-1 overflow-y-auto px-2 py-4 space-y-1">
+          {navigation.map((item) => {
+            const Icon = item.icon;
+            const isActive = pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={sidebarCollapsed ? item.label : undefined}
+                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                  isActive
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-200'
+                } ${sidebarCollapsed ? 'justify-center px-2' : ''}`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-emerald-600 dark:text-emerald-400' : ''}`} />
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+              </Link>
+            );
+          })}
+
+          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800/80">
+            <a
+              href="/api/docs"
+              target="_blank"
+              rel="noreferrer"
+              title={sidebarCollapsed ? t.apiReference : undefined}
+              className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors ${
+                sidebarCollapsed ? 'justify-center px-2' : ''
+              }`}
+            >
+              <ExternalLink className="h-4 w-4 shrink-0" />
+              {!sidebarCollapsed && <span className="truncate">{t.apiReference}</span>}
+            </a>
+          </div>
+        </nav>
+
+        {/* Sidebar Footer User Card */}
+        <div className="p-3 border-t border-slate-100 dark:border-slate-800/80">
+          <div className={`flex items-center gap-2.5 ${sidebarCollapsed ? 'justify-center' : ''}`}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs">
+              AD
+            </div>
+            {!sidebarCollapsed && (
+              <div className="flex-1 overflow-hidden">
+                <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  admin
+                </span>
+                <span className="block text-[11px] text-slate-400 truncate">Momken, Inc.</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* 2. Main Workspace Body */}
+      <div className="flex flex-col flex-1 h-screen overflow-hidden">
+        {/* Idle session warning banner */}
+        <ApexSessionWarning />
+
+        {/* Enterprise Topbar */}
+        <header className="flex items-center justify-between h-14 px-4 sm:px-6 border-b border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 select-none z-20 shrink-0">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className="md:hidden text-slate-600 hover:text-slate-900 dark:text-slate-400"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">Momken, Inc.</span>
+              <span>·</span>
+              <span className="text-slate-500">HQ — Head Office</span>
+            </div>
+          </div>
+
+          {/* Right action controls */}
+          <div className="flex items-center gap-2.5">
+            {/* Language Switcher */}
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-xs">
+              <button
+                onClick={() => toggleLanguage('en')}
+                className={`px-2 py-1 rounded-md transition-colors ${
+                  lang === 'en'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-semibold shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                English
+              </button>
+              <button
+                onClick={() => toggleLanguage('ar')}
+                className={`px-2 py-1 rounded-md transition-colors ${
+                  lang === 'ar'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-semibold shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                العربية
+              </button>
+            </div>
+
+            {/* Dark / Light Toggle */}
+            <button
+              onClick={toggleTheme}
+              title="Toggle theme"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors"
+            >
+              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            {/* Sign Out link/action */}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await fetch('/api/auth/sign-out', { method: 'POST' });
+                  window.location.reload();
+                } catch {
+                  window.location.reload();
+                }
+              }}
+              className="h-8 text-xs gap-1.5 text-slate-600 hover:text-slate-900 dark:text-slate-400"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t.signOut}</span>
+            </Button>
+          </div>
+        </header>
+
+        {/* Mobile Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-40 md:hidden flex">
+            <div
+              className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <div className="relative w-64 max-w-[80%] bg-white dark:bg-slate-900 h-full p-4 flex flex-col z-50">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+                <span className="font-bold text-sm">{t.appName}</span>
+                <button onClick={() => setMobileMenuOpen(false)}>
+                  <X className="h-5 w-5 text-slate-500" />
+                </button>
+              </div>
+              <nav className="flex-1 overflow-y-auto py-4 space-y-1">
+                {navigation.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = pathname === item.href;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold'
+                          : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+          </div>
+        )}
+
+        {/* 3. Main Scrollable Content Viewport */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">{children}</main>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { sql } from 'drizzle-orm';
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { AccountsService } from './accounts.service';
@@ -15,9 +14,7 @@ describe('AccountsService (Drizzle + SQLite integration)', () => {
   const oldEnv = { nodeEnv: process.env.NODE_ENV, sqlitePath: process.env.MFC_SQLITE_PATH };
   beforeEach(async () => {
     process.env.NODE_ENV = 'development'; process.env.MFC_SQLITE_PATH = ':memory:';
-    database = new DatabaseService(); service = new AccountsService(database);
-    const migration = readFileSync(`${process.cwd()}/drizzle/sqlite/0000_even_black_bolt.sql`, 'utf8');
-    for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) await database.db.run(sql.raw(statement));
+    database = new DatabaseService(); await database.onModuleInit(); service = new AccountsService(database);
     const t = database.schema as any;
     await database.db.insert(t.installations).values({ id: installationId, name: 'Test' });
     await database.db.insert(t.companies).values({ id: companyId, installationId, code: 'MAIN', name: 'Main' });
@@ -89,5 +86,31 @@ describe('AccountsService (Drizzle + SQLite integration)', () => {
     const json = await service.exportAuditEvents(actor, 'json', { search: 'HQ' });
     expect(json.contentType).toContain('application/json');
     expect(JSON.parse(json.body)).toHaveLength(1);
+  });
+
+  it('verifies hash-chained audit events and detects metadata tampering', async () => {
+    const t = database.schema as any;
+    await database.db.insert(t.rolePermissions).values({ installationId, companyId, roleId: '44444444-4444-4444-8444-444444444444', permissionCode: 'audit.read' });
+    const inv1 = await service.invite(actor, 'user.one', []);
+    await service.activate(inv1.activationToken, 'Strong-Password-2026!');
+    await service.issuePasswordReset(actor, inv1.membershipId);
+
+    const verified = await service.verifyAuditChain(actor);
+    expect(verified.verified).toBe(true);
+    expect(verified.chainedCount).toBe(3);
+    expect(verified.brokenLinks).toHaveLength(0);
+    expect(verified.headHash).toHaveLength(64);
+
+    // Tamper with the first audit event's metadata directly in SQLite
+    const events = await database.db.select().from(t.auditEvents);
+    const first = events.find((e: any) => e.action === 'account.invitation.created');
+    await database.db
+      .update(t.auditEvents)
+      .set({ metadata: { username: 'tampered.attacker' } })
+      .where(sql`${t.auditEvents.id} = ${first.id}`);
+
+    const tampered = await service.verifyAuditChain(actor);
+    expect(tampered.verified).toBe(false);
+    expect(tampered.brokenLinks.some((b) => b.id === first.id && /eventHash digest mismatch/i.test(b.reason))).toBe(true);
   });
 });

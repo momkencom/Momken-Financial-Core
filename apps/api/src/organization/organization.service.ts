@@ -1,12 +1,17 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { and, asc, count, eq } from 'drizzle-orm';
 import { AuthenticatedSession } from '../auth/auth.service';
 import { MFC_PERMISSIONS } from '../bootstrap/bootstrap.service';
+import { writeCompanyAudit } from '../common/tenant-rbac';
 import { DatabaseService } from '../database/database.service';
+import { LicensingService } from '../licensing/licensing.service';
 
 @Injectable()
 export class OrganizationService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    @Optional() private readonly licensing?: LicensingService,
+  ) {}
   private get t(): any { return this.database.schema; }
 
   async listCompanies(actor: AuthenticatedSession) {
@@ -27,6 +32,7 @@ export class OrganizationService {
     const name = this.normalizeName(input.name);
     return this.database.withTenantScope(actor, async (tx) => {
       await this.requirePermission(tx, actor, 'organization.manage');
+      await this.licensing?.assertEntitlementAvailable(tx, actor.installationId, 'company');
       try {
         const [company] = await tx.insert(this.t.companies).values({ installationId: actor.installationId, code, name, isActive: true, mfaRequired: false }).returning();
         const [role] = await tx.insert(this.t.roles).values({ installationId: actor.installationId, companyId: company.id, name: 'Administrator', isSystem: true }).returning({ id: this.t.roles.id });
@@ -186,7 +192,7 @@ export class OrganizationService {
   }
 
   private async audit(tx: any, actor: AuthenticatedSession, action: string, metadata: Record<string, unknown>) {
-    await tx.insert(this.t.auditEvents).values({ installationId: actor.installationId, companyId: actor.companyId, actorUserId: actor.userId, action, metadata });
+    await writeCompanyAudit(tx, this.t, actor, action, metadata);
   }
 
   private normalizeCode(code: string): string {

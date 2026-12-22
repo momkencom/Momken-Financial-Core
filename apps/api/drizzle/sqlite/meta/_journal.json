@@ -8,6 +8,20 @@
       "when": 1796600216903,
       "tag": "0000_even_black_bolt",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797904480445,
+      "tag": "0001_jazzy_zaran",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797904755743,
+      "tag": "0002_late_saracen",
+      "breakpoints": true
     }
   ]
 }

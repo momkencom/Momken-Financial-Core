@@ -1,6 +1,4 @@
 {
   "name": "Momken Financial Core",
-  "description": "On-premise-first financial platform backend supporting multiple companies, legal entities, and branches.",
-  "permissions": [],
-  "capabilities": []
+  "description": "Enterprise multi-company financial core and double-entry accounting ledger with Oracle APEX inspired UX, interactive grid editing, maker-checker controls, and cryptographic audit hash-chain."
 }

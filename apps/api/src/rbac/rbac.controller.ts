@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiHeader, ApiOperation, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { AuthenticatedSession, AuthService } from '../auth/auth.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { RbacService } from './rbac.service';
@@ -12,6 +12,10 @@ class RolePermissionsDto {
   @IsOptional() @IsString() @MaxLength(256) currentPassword?: string;
 }
 class MembershipRolesDto { @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsUUID('all', { each: true }) roleIds!: string[]; }
+class MembershipBranchScopeDto {
+  @IsIn(['ALL', 'RESTRICTED']) branchScopeMode!: 'ALL' | 'RESTRICTED';
+  @IsArray() @ArrayMaxSize(100) @ArrayUnique() @IsUUID('all', { each: true }) branchIds!: string[];
+}
 class UserStatusDto { @IsBoolean() isActive!: boolean; }
 class MfaPolicyDto { @IsBoolean() required!: boolean; }
 
@@ -100,5 +104,24 @@ export class RbacController {
   setMembershipRoles(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Param('membershipId', new ParseUUIDPipe()) membershipId: string, @Body() body: MembershipRolesDto) {
     this.auth.assertCsrfRequest(req, csrf);
     return this.rbac.setMembershipRoles(req.auth as AuthenticatedSession, membershipId, body.roleIds);
+  }
+
+  @Get('memberships/:membershipId/branches')
+  @ApiOperation({ summary: 'Get branch-level ABAC scope assigned to a company membership' })
+  getMembershipBranchScope(@Req() req: any, @Param('membershipId', new ParseUUIDPipe()) membershipId: string) {
+    return this.rbac.getMembershipBranchScope(req.auth as AuthenticatedSession, membershipId);
+  }
+
+  @Put('memberships/:membershipId/branches')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Set branch-level ABAC scope (ALL or RESTRICTED) for a company membership' })
+  setMembershipBranchScope(
+    @Req() req: any,
+    @Headers('x-mfc-csrf') csrf: string,
+    @Param('membershipId', new ParseUUIDPipe()) membershipId: string,
+    @Body() body: MembershipBranchScopeDto,
+  ) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.rbac.setMembershipBranchScope(req.auth as AuthenticatedSession, membershipId, body.branchScopeMode, body.branchIds);
   }
 }

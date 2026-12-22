@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { sql } from 'drizzle-orm';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
@@ -18,11 +17,8 @@ describe('OrganizationService (Drizzle + SQLite integration)', () => {
     process.env.NODE_ENV = 'development';
     process.env.MFC_SQLITE_PATH = ':memory:';
     db = new DatabaseService();
+    await db.onModuleInit();
     service = new OrganizationService(db);
-    const migration = readFileSync(`${process.cwd()}/drizzle/sqlite/0000_even_black_bolt.sql`, 'utf8');
-    for (const statement of migration.split('--> statement-breakpoint').map((s) => s.trim()).filter(Boolean)) {
-      await db.db.run(sql.raw(statement));
-    }
     const t = db.schema as any;
     await db.db.insert(t.installations).values({ id: installationId, name: 'Test Installation' });
     await db.db.insert(t.companies).values({ id: companyId, installationId, code: 'MAIN', name: 'Main Company' });
