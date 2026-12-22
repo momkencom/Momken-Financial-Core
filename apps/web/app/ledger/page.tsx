@@ -66,14 +66,18 @@ export default function LedgerPage() {
   const [report, setReport] = useState<any>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [financeSettings, setFinanceSettings] = useState({ baseCurrency: 'SAR', decimalPlaces: 2, fiscalYearStartMonth: 1, requireJournalApproval: true });
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
 
 
   useEffect(() => {
     let active = true;
     const loadLedgerData = async () => {
-      const [accountsResult, periodsResult] = await Promise.all([
+      const [accountsResult, periodsResult, settingsResult] = await Promise.all([
         apiFetch<Array<{ id: string; code: string; name: string; accountType: AccountRow['type']; normalBalance: AccountRow['normalBalance']; allowPosting: boolean; isActive: boolean }>>('/api/ledger/accounts'),
         apiFetch<Array<{ id: string; code: string; name: string; startDate: string; endDate: string; status: string }>>('/api/finance/periods?fiscalYear=2026'),
+        apiFetch<{ baseCurrency: string; decimalPlaces: number; fiscalYearStartMonth: number; requireJournalApproval: boolean }>('/api/finance/settings'),
       ]);
       if (!active) return;
       if (accountsResult.data) {
@@ -89,6 +93,7 @@ export default function LedgerPage() {
       } else if (accountsResult.status !== 401) {
         setLoadError(accountsResult.error ?? 'Unable to load the chart of accounts.');
       }
+      if (settingsResult.data) setFinanceSettings({ baseCurrency: settingsResult.data.baseCurrency, decimalPlaces: settingsResult.data.decimalPlaces, fiscalYearStartMonth: settingsResult.data.fiscalYearStartMonth, requireJournalApproval: settingsResult.data.requireJournalApproval });
       if (periodsResult.data) {
         setPeriods(periodsResult.data.map((period) => ({
           id: period.id,
@@ -173,15 +178,16 @@ export default function LedgerPage() {
     setJournalError(null);
     try {
       const headers = await getCsrfHeaders();
-      const amount = Math.round(Number(journalAmount) * 100);
-      if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Enter a valid positive amount (2 decimal places).');
+      const scale = 10 ** financeSettings.decimalPlaces;
+      const amount = Math.round(Number(journalAmount) * scale);
+      if (!Number.isSafeInteger(amount) || amount <= 0 || Math.abs(Number(journalAmount) * scale - amount) > 1e-7) throw new Error(`Enter a valid positive amount (${financeSettings.decimalPlaces} decimal places).`);
       if (!debitAccountId || !creditAccountId || debitAccountId === creditAccountId) throw new Error('Choose two different posting accounts.');
       const result = await apiFetch('/api/ledger/journals', {
         method: 'POST', headers,
         body: JSON.stringify({
           entryDate: journalDate,
           description: journalDescription,
-          currencyCode: 'SAR',
+          currencyCode: financeSettings.baseCurrency,
           idempotencyKey: crypto.randomUUID(),
           lines: [
             { accountId: debitAccountId, debitMinor: amount, creditMinor: 0 },
@@ -199,6 +205,19 @@ export default function LedgerPage() {
       setJournalBusy(false);
     }
   };
+
+  const saveFinanceSettings = async (event: React.FormEvent) => {
+    event.preventDefault(); setSettingsBusy(true); setSettingsMessage(null);
+    try {
+      const headers = await getCsrfHeaders();
+      const result = await apiFetch('/api/finance/settings', { method: 'PUT', headers, body: JSON.stringify(financeSettings) });
+      if (result.error) throw new Error(result.error);
+      setSettingsMessage('Finance settings saved.');
+    } catch (error) { setSettingsMessage(error instanceof Error ? error.message : 'Unable to save finance settings.'); }
+    finally { setSettingsBusy(false); }
+  };
+
+  const formatMinor = (minor: number, currencyCode = financeSettings.baseCurrency, decimalPlaces = financeSettings.decimalPlaces) => `${currencyCode} ${(minor / (10 ** decimalPlaces)).toLocaleString('en-US', { minimumFractionDigits: decimalPlaces, maximumFractionDigits: decimalPlaces })}`;
 
   const runJournalAction = async (id: string, action: 'submit'|'approve'|'post'|'reject'|'reverse') => {
     setJournalBusy(true);
@@ -422,21 +441,21 @@ export default function LedgerPage() {
       {/* TAB 2: Journals & Lines */}
       {activeTab === 'journals' && (
         <div className="space-y-6">
-          <ApexFormRegion title="Create balanced journal draft" subtitle="Creates a real DRAFT through the authenticated ledger API. Amounts are entered in SAR with two decimal places.">
+          <ApexFormRegion title="Create balanced journal draft" subtitle={`Creates a real DRAFT using ${financeSettings.baseCurrency} with ${financeSettings.decimalPlaces} decimal places.`}>
             <form onSubmit={createJournal} className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div><label className="text-xs font-medium">Entry date</label><Input type="date" value={journalDate} onChange={e=>setJournalDate(e.target.value)} required /></div>
               <div><label className="text-xs font-medium">Description</label><Input value={journalDescription} onChange={e=>setJournalDescription(e.target.value)} maxLength={400} required placeholder="Journal description" /></div>
               <div><label className="text-xs font-medium">Debit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={debitAccountId} onChange={e=>setDebitAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
               <div><label className="text-xs font-medium">Credit account</label><select className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={creditAccountId} onChange={e=>setCreditAccountId(e.target.value)} required><option value="">Select account</option>{accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}</select></div>
-              <div><label className="text-xs font-medium">Amount (SAR)</label><Input type="number" min="0.01" step="0.01" value={journalAmount} onChange={e=>setJournalAmount(e.target.value)} required /></div>
+              <div><label className="text-xs font-medium">Amount ({financeSettings.baseCurrency})</label><Input type="number" min={1 / (10 ** financeSettings.decimalPlaces)} step={1 / (10 ** financeSettings.decimalPlaces)} value={journalAmount} onChange={e=>setJournalAmount(e.target.value)} required /></div>
               <div className="flex items-end"><Button type="submit" disabled={journalBusy||accounts.filter(a=>a.allowPosting&&a.status==='ACTIVE').length<2}><Plus className="h-4 w-4 mr-1"/> {journalBusy?'Saving…':'Create draft'}</Button></div>
             </form>
           </ApexFormRegion>
           {journalError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{journalError}</div>}
           <ApexFormRegion title="Journal register" subtitle={loadingJournals?'Loading journal entries…':'Live journal entries from the active company API'}>
             {loadingJournals ? <p className="text-sm text-muted-foreground">Loading…</p> : journals.length===0 ? <p className="text-sm text-muted-foreground py-4">No journal entries found.</p> : (
-              <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="border-b text-left"><th className="p-2">Journal</th><th className="p-2">Date</th><th className="p-2">Description</th><th className="p-2">Status</th><th className="p-2 text-right">Debit</th><th className="p-2">Actions</th></tr></thead><tbody>
-                {journals.map(j=><tr key={j.id} className="border-b align-top"><td className="p-2 font-mono">{j.journalNumber??'Draft'}</td><td className="p-2 whitespace-nowrap">{j.entryDate}</td><td className="p-2 min-w-40">{j.description}<div className="text-slate-400">{j.lineCount} lines · {j.currencyCode}</div></td><td className="p-2"><Badge variant={j.status==='POSTED'?'success':j.status==='SUBMITTED'?'warning':'secondary'}>{j.status}</Badge></td><td className="p-2 text-right font-mono">{(j.totalDebitMinor/100).toLocaleString('en-US',{minimumFractionDigits:2})}</td><td className="p-2"><div className="flex flex-wrap gap-1">
+              <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr className="border-b text-left"><th className="p-2">Journal</th><th className="p-2">Date</th><th className="p-2">Description</th><th className="p-2">Status</th><th className="p-2 text-right">Debit ({financeSettings.baseCurrency})</th><th className="p-2">Actions</th></tr></thead><tbody>
+                {journals.map(j=><tr key={j.id} className="border-b align-top"><td className="p-2 font-mono">{j.journalNumber??'Draft'}</td><td className="p-2 whitespace-nowrap">{j.entryDate}</td><td className="p-2 min-w-40">{j.description}<div className="text-slate-400">{j.lineCount} lines · {j.currencyCode}</div></td><td className="p-2"><Badge variant={j.status==='POSTED'?'success':j.status==='SUBMITTED'?'warning':'secondary'}>{j.status}</Badge></td><td className="p-2 text-right font-mono">{formatMinor(j.totalDebitMinor, j.currencyCode)}</td><td className="p-2"><div className="flex flex-wrap gap-1">
                   {j.status==='DRAFT'&&<Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'submit')}>Submit</Button>}
                   {j.status==='SUBMITTED'&&<><Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'approve')}>Approve</Button><Button size="sm" variant="outline" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'reject')}>Reject</Button></>}
                   {j.status==='APPROVED'&&<Button size="sm" disabled={journalBusy} onClick={()=>void runJournalAction(j.id,'post')}>Post</Button>}
@@ -454,20 +473,20 @@ export default function LedgerPage() {
           {reportError&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{reportError}</div>}
           {reportBusy?<p className="text-sm text-muted-foreground">Loading posted ledger reports…</p>:report?(
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <ApexFormRegion title="Trial Balance" subtitle="Posted and reversed journal movements from the live ledger">
+              <ApexFormRegion title="Income Statement" subtitle="Revenue and expense totals calculated from posted ledger balances">
                 <div className="space-y-2 text-xs">
                   
-                  <div className="flex justify-between border-b py-2"><span>Revenue</span><strong>{report.currencyCode} {(report.incomeStatement.totalRevenueMinor/100).toLocaleString()}</strong></div>
-                  <div className="flex justify-between border-b py-2"><span>Expenses</span><strong>{report.currencyCode} {(report.incomeStatement.totalExpenseMinor/100).toLocaleString()}</strong></div>
-                  <div className="flex justify-between border-b py-2"><span>Net income</span><strong>{report.currencyCode} {(report.incomeStatement.netIncomeMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Revenue</span><strong>{formatMinor(report.incomeStatement.totalRevenueMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Expenses</span><strong>{formatMinor(report.incomeStatement.totalExpenseMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Net income</span><strong>{formatMinor(report.incomeStatement.netIncomeMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
                 </div>
               </ApexFormRegion>
               <ApexFormRegion title="Balance Sheet" subtitle="Computed from posted ledger balances">
                 <div className="space-y-2 text-xs">
-                  <div className="flex justify-between border-b py-2"><span>Total assets</span><strong>{report.currencyCode} {(report.balanceSheet.totalAssetsMinor/100).toLocaleString()}</strong></div>
-                  <div className="flex justify-between border-b py-2"><span>Total liabilities</span><strong>{report.currencyCode} {(report.balanceSheet.totalLiabilitiesMinor/100).toLocaleString()}</strong></div>
-                  <div className="flex justify-between border-b py-2"><span>Total equity</span><strong>{report.currencyCode} {(report.balanceSheet.totalEquityMinor/100).toLocaleString()}</strong></div>
-                  <div className="flex justify-between border-b py-2"><span>Liabilities + equity + current income</span><strong>{report.currencyCode} {(report.balanceSheet.totalLiabilitiesAndEquityMinor/100).toLocaleString()}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Total assets</span><strong>{formatMinor(report.balanceSheet.totalAssetsMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Total liabilities</span><strong>{formatMinor(report.balanceSheet.totalLiabilitiesMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Total equity</span><strong>{formatMinor(report.balanceSheet.totalEquityMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
+                  <div className="flex justify-between border-b py-2"><span>Liabilities + equity + current income</span><strong>{formatMinor(report.balanceSheet.totalLiabilitiesAndEquityMinor, report.currencyCode, report.decimalPlaces)}</strong></div>
                   <div className="flex justify-between py-2 font-bold"><span>Accounting equation</span><Badge variant={report.balanceSheet.balanced?'success':'destructive'}>{report.balanceSheet.balanced?'BALANCED':'OUT OF BALANCE'}</Badge></div>
                 </div>
               </ApexFormRegion>
@@ -479,30 +498,24 @@ export default function LedgerPage() {
       {/* TAB 4: Periods & Settings */}
       {activeTab === 'periods' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <ApexFormRegion title="Finance Settings" subtitle="Company-wide currency and posting approval rules">
-            <div className="space-y-4">
+          <ApexFormRegion title="Finance Settings" subtitle="Live company-wide currency and posting approval rules">
+            <form className="space-y-4" onSubmit={saveFinanceSettings}>
               <ApexFormField label="Base Currency" required>
-                <Input defaultValue="SAR" className="h-9 font-mono" />
+                <Input value={financeSettings.baseCurrency} maxLength={3} onChange={e => setFinanceSettings(v => ({ ...v, baseCurrency: e.target.value.toUpperCase() }))} className="h-9 font-mono" required />
               </ApexFormField>
               <ApexFormField label="Minor Decimal Places">
-                <Input type="number" defaultValue="2" className="h-9 font-mono" />
+                <Input type="number" min="0" max="4" value={financeSettings.decimalPlaces} onChange={e => setFinanceSettings(v => ({ ...v, decimalPlaces: Number(e.target.value) }))} className="h-9 font-mono" />
               </ApexFormField>
               <ApexFormField label="Fiscal Year Start Month">
-                <Input type="number" defaultValue="1" className="h-9 font-mono" />
+                <Input type="number" min="1" max="12" value={financeSettings.fiscalYearStartMonth} onChange={e => setFinanceSettings(v => ({ ...v, fiscalYearStartMonth: Number(e.target.value) }))} className="h-9 font-mono" />
               </ApexFormField>
               <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="maker-checker"
-                  defaultChecked
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <label htmlFor="maker-checker" className="text-xs font-medium text-slate-700 dark:text-slate-300 select-none">
-                  Enforce Maker-Checker approval before posting journals
-                </label>
+                <input type="checkbox" id="maker-checker" checked={financeSettings.requireJournalApproval} onChange={e => setFinanceSettings(v => ({ ...v, requireJournalApproval: e.target.checked }))} className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                <label htmlFor="maker-checker" className="text-xs font-medium text-slate-700 dark:text-slate-300 select-none">Enforce Maker-Checker approval before posting journals</label>
               </div>
-              <ApexFormActions submitLabel="Save Finance Settings" />
-            </div>
+              {settingsMessage && <p role="status" className="text-xs text-muted-foreground">{settingsMessage}</p>}
+              <Button type="submit" disabled={settingsBusy}>{settingsBusy ? 'Saving…' : 'Save Finance Settings'}</Button>
+            </form>
           </ApexFormRegion>
 
           <ApexFormRegion title="Fiscal Periods (FY 2026)" subtitle={loadingPeriods ? 'Loading periods from the active company…' : 'Accounting periods returned by the active company API'}>
