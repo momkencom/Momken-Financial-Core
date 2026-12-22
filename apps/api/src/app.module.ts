@@ -19,6 +19,8 @@ import { LedgerController } from './ledger/ledger.controller';
 import { LedgerService } from './ledger/ledger.service';
 import { LicensingController } from './licensing/licensing.controller';
 import { LicensingService } from './licensing/licensing.service';
+import { BusinessPartnersController } from './business-partners/business-partners.controller';
+import { BusinessPartnersService } from './business-partners/business-partners.service';
 
 @Module({
   imports: [DatabaseModule],
@@ -32,6 +34,7 @@ import { LicensingService } from './licensing/licensing.service';
     FinanceController,
     LedgerController,
     LicensingController,
+    BusinessPartnersController,
   ],
   providers: [
     HealthService,
@@ -44,6 +47,7 @@ import { LicensingService } from './licensing/licensing.service';
     FinanceService,
     LedgerService,
     LicensingService,
+    BusinessPartnersService,
   ],
 })
 export class AppModule {}

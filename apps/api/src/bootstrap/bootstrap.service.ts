@@ -19,6 +19,8 @@ export const MFC_PERMISSIONS = [
   ['ledger.journals.post', 'Post journal entries', 'ledger'], ['ledger.journals.reverse', 'Reverse posted journal entries', 'ledger'],
   ['ledger.periods.manage', 'Manage accounting periods', 'ledger'], ['ledger.reports.read', 'View financial reports', 'reporting'],
   ['finance.settings.manage', 'Manage finance settings', 'finance'], ['audit.read', 'View audit events', 'security'],
+  ['sales.customers.read', 'View customers', 'sales'], ['sales.customers.manage', 'Manage customers', 'sales'],
+  ['purchasing.vendors.read', 'View vendors', 'purchasing'], ['purchasing.vendors.manage', 'Manage vendors', 'purchasing'],
 ] as const;
 
 @Injectable()
