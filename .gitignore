@@ -1,8 +1,12 @@
-# Node / NestJS
+# Node / NestJS / Next.js
 node_modules/
 **/node_modules/
 dist/
 **/dist/
+.next/
+**/.next/
+.next-dev/
+**/.next-dev/
 coverage/
 **/coverage/
 *.tsbuildinfo

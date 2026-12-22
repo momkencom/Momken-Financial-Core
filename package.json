@@ -6,10 +6,10 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace=apps/api & next dev -p 3000 --dir apps/web",
-    "build": "next build apps/web && npm run build --workspace=apps/api",
-    "start": "next start -p 3000 --dir apps/web",
-    "lint": "tsc --noEmit -p apps/web/tsconfig.json && npm run lint --workspace=apps/api",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build --workspace=apps/web && npm run build --workspace=apps/api",
+    "start": "npm run start --workspace=apps/api & npm run start --workspace=apps/web",
+    "lint": "npm run lint --workspace=apps/web && npm run lint --workspace=apps/api",
     "test": "npm run test --workspace=apps/api"
   },
   "dependencies": {
