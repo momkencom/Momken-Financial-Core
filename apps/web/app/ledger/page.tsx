@@ -45,6 +45,15 @@ interface JournalLineRow {
 
 export default function LedgerPage() {
   const [activeTab, setActiveTab] = useState<'coa' | 'journals' | 'reports' | 'periods'>('coa');
+  const [journalStatusFilter, setJournalStatusFilter] = useState('');
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    if (tab === 'coa' || tab === 'journals' || tab === 'reports' || tab === 'periods') setActiveTab(tab);
+    const status = params.get('status');
+    if (status === 'DRAFT' || status === 'SUBMITTED' || status === 'APPROVED' || status === 'POSTED' || status === 'REVERSED') setJournalStatusFilter(status);
+  }, []);
 
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [journalLines, setJournalLines] = useState<JournalLineRow[]>([]);
@@ -151,7 +160,8 @@ export default function LedgerPage() {
   const loadJournals = async () => {
     setLoadingJournals(true);
     setJournalError(null);
-    const result = await apiFetch<{items: typeof journals; total:number; limit:number; offset:number}>('/api/ledger/journals?limit=100&offset=0');
+    const statusQuery = journalStatusFilter ? `&status=${encodeURIComponent(journalStatusFilter)}` : '';
+    const result = await apiFetch<{items: typeof journals; total:number; limit:number; offset:number}>(`/api/ledger/journals?limit=100&offset=0${statusQuery}`);
     if (result.data) setJournals(result.data.items);
     else setJournalError(result.error ?? 'Unable to load journal entries.');
     setLoadingJournals(false);
@@ -169,7 +179,7 @@ export default function LedgerPage() {
   useEffect(() => {
     if (activeTab === 'journals') void loadJournals();
     if (activeTab === 'reports') void loadReports();
-  }, [activeTab]);
+  }, [activeTab, journalStatusFilter]);
 
   const createJournal = async (event: React.FormEvent) => {
     event.preventDefault();
