@@ -281,15 +281,12 @@ export function ApexLayout({ children }: ApexLayoutProps) {
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-40 md:hidden flex">
-            <div
-              className="fixed inset-0 bg-black/50 backdrop-blur-xs"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-            <div className="relative w-64 max-w-[80%] bg-white dark:bg-slate-900 h-full p-4 flex flex-col z-50">
+            <button type="button" aria-label="Close navigation menu" tabIndex={-1} className="fixed inset-0 bg-black/50 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
+            <div id="mobile-navigation-dialog" role="dialog" aria-modal="true" aria-labelledby="mobile-navigation-title" className="relative w-64 max-w-[80%] bg-white dark:bg-slate-900 h-full p-4 flex flex-col z-50">
               <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
-                <span className="font-bold text-sm">{t.appName}</span>
-                <button onClick={() => setMobileMenuOpen(false)}>
-                  <X className="h-5 w-5 text-slate-500" />
+                <span id="mobile-navigation-title" className="font-bold text-sm">{t.appName}</span>
+                <button ref={mobileMenuCloseRef} type="button" aria-label="Close navigation menu" onClick={() => setMobileMenuOpen(false)} className="rounded-md p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
+                  <X className="h-5 w-5 text-slate-500" aria-hidden="true" />
                 </button>
               </div>
               <nav className="flex-1 overflow-y-auto py-4 space-y-1">
