@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, Scale, Send, Save, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, Keyboard, Scale, Send, Save, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ApexInteractiveGrid, GridColumn } from './ApexInteractiveGrid';
+import { ApexInteractiveGrid, ApexInteractiveGridHandle, GridColumn } from './ApexInteractiveGrid';
 import { ApexFormRegion, ApexFormField } from './ApexForm';
+import { JournalShortcutsDialog } from './JournalShortcutsDialog';
+import { matchJournalShortcut } from '@/lib/journal-shortcuts';
 import { apiMutate } from '@/lib/api';
 import { useI18n } from './I18nProvider';
 
@@ -108,6 +110,13 @@ export function JournalWorkbench({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [serverErrors, setServerErrors] = useState<Record<string | number, Record<string, string>>>({});
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const gridApiRef = useRef<ApexInteractiveGridHandle<LineRow> | null>(null);
+  const shortcutHandlersRef = useRef<{
+    autoBalance: () => void;
+    saveDraft: () => void;
+    saveSubmit: () => void;
+  }>({ autoBalance: () => {}, saveDraft: () => {}, saveSubmit: () => {} });
 
   useEffect(() => {
     setCurrencyCode(baseCurrency);
@@ -234,16 +243,30 @@ export function JournalWorkbench({
     return errs;
   };
 
+  const computeTotals = (lines: LineRow[]) => {
+    const debitMinor = lines.reduce((s, l) => s + Math.round((Number(l.debit) || 0) * factor), 0);
+    const creditMinor = lines.reduce((s, l) => s + Math.round((Number(l.credit) || 0) * factor), 0);
+    const diffMinor = debitMinor - creditMinor;
+    return {
+      debitMinor,
+      creditMinor,
+      diffMinor,
+      balanced: debitMinor > 0 && diffMinor === 0,
+    };
+  };
+
   const handleAutoBalance = () => {
-    if (totals.diffMinor === 0) return;
-    const absDiff = Math.abs(totals.diffMinor) / factor;
-    const next = [...liveLines];
+    const currentLines = gridApiRef.current?.commitActiveEdit() ?? liveLines;
+    const currentTotals = computeTotals(currentLines);
+    if (currentTotals.diffMinor === 0) return;
+    const absDiff = Math.abs(currentTotals.diffMinor) / factor;
+    const next = [...currentLines];
     const emptyIdx = next.findIndex((l) => (Number(l.debit) || 0) === 0 && (Number(l.credit) || 0) === 0);
     if (emptyIdx !== -1) {
       next[emptyIdx] = {
         ...next[emptyIdx],
-        debit: totals.diffMinor < 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
-        credit: totals.diffMinor > 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
+        debit: currentTotals.diffMinor < 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
+        credit: currentTotals.diffMinor > 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
       };
     } else {
       next.push({
@@ -251,8 +274,8 @@ export function JournalWorkbench({
         accountId: '',
         description: '',
         branchId: headerBranchId,
-        debit: totals.diffMinor < 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
-        credit: totals.diffMinor > 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
+        debit: currentTotals.diffMinor < 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
+        credit: currentTotals.diffMinor > 0 ? Number(absDiff.toFixed(decimalPlaces)) : 0,
       });
     }
     setGridSeed(next);
@@ -260,11 +283,15 @@ export function JournalWorkbench({
   };
 
   const submit = async (submitAfterSave: boolean) => {
+    if (busy || postableAccounts.length < 2) return;
+    const currentLines = gridApiRef.current?.commitActiveEdit() ?? liveLines;
+    const currentTotals = computeTotals(currentLines);
+
     setError(null);
     setNotice(null);
     setServerErrors({});
 
-    const activeLines = liveLines.filter(
+    const activeLines = currentLines.filter(
       (l) => l.accountId || (Number(l.debit) || 0) > 0 || (Number(l.credit) || 0) > 0,
     );
 
@@ -287,9 +314,9 @@ export function JournalWorkbench({
       setError(t.igValidationErrors);
       return;
     }
-    if (!totals.balanced) {
+    if (!currentTotals.balanced) {
       setError(
-        `Journal is out of balance (${currencyCode} ${(Math.abs(totals.diffMinor) / factor).toFixed(decimalPlaces)}).`,
+        `Journal is out of balance (${currencyCode} ${(Math.abs(currentTotals.diffMinor) / factor).toFixed(decimalPlaces)}).`,
       );
       return;
     }
@@ -356,6 +383,56 @@ export function JournalWorkbench({
     }
   };
 
+  useEffect(() => {
+    shortcutHandlersRef.current = {
+      autoBalance: handleAutoBalance,
+      saveDraft: () => void submit(false),
+      saveSubmit: () => void submit(true),
+    };
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = matchJournalShortcut(e, { helpOpen: shortcutsOpen });
+      if (!action) return;
+      e.preventDefault();
+      switch (action) {
+        case 'help':
+          setShortcutsOpen((prev) => !prev);
+          break;
+        case 'escape':
+          setShortcutsOpen(false);
+          break;
+        case 'editCell':
+          gridApiRef.current?.editActiveCell();
+          break;
+        case 'search':
+          gridApiRef.current?.focusSearch();
+          break;
+        case 'addRow':
+          gridApiRef.current?.addRow();
+          break;
+        case 'duplicateRow':
+          gridApiRef.current?.duplicateActiveRow();
+          break;
+        case 'deleteRow':
+          gridApiRef.current?.deleteActiveRow();
+          break;
+        case 'autoBalance':
+          shortcutHandlersRef.current.autoBalance();
+          break;
+        case 'saveDraft':
+          shortcutHandlersRef.current.saveDraft();
+          break;
+        case 'saveSubmit':
+          shortcutHandlersRef.current.saveSubmit();
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shortcutsOpen]);
+
   return (
     <div className="space-y-4">
       {editingJournal && (
@@ -387,16 +464,40 @@ export function JournalWorkbench({
         subtitle={t.workbenchSubtitle}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setShortcutsOpen(true)}
+              title={`${t.scTitle} (F1)`}
+              className="h-8 text-xs gap-1.5 text-slate-600 dark:text-slate-300"
+            >
+              <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">{t.scButtonLabel}</span>
+              <kbd
+                dir="ltr"
+                className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[10px] leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+              >
+                F1
+              </kbd>
+            </Button>
             {totals.diffMinor !== 0 && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={handleAutoBalance}
+                title={`${t.scAutoBalance} (F7)`}
                 className="h-8 text-xs gap-1.5"
               >
                 <Scale className="h-3.5 w-3.5 text-emerald-600" />
                 {t.autoBalance}
+                <kbd
+                  dir="ltr"
+                  className="hidden sm:inline rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[10px] leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                >
+                  F7
+                </kbd>
               </Button>
             )}
             <Button
@@ -405,20 +506,34 @@ export function JournalWorkbench({
               size="sm"
               disabled={busy || postableAccounts.length < 2}
               onClick={() => void submit(false)}
+              title={`${t.scSaveDraft} (F9)`}
               className="h-8 text-xs gap-1.5"
             >
               <Save className="h-3.5 w-3.5" />
               {busy ? t.saving : editingJournal ? t.updateDraft : t.saveDraft}
+              <kbd
+                dir="ltr"
+                className="hidden sm:inline rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[10px] leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+              >
+                F9
+              </kbd>
             </Button>
             <Button
               type="button"
               size="sm"
               disabled={busy || !totals.balanced || postableAccounts.length < 2}
               onClick={() => void submit(true)}
+              title={`${t.scSaveSubmit} (F10)`}
               className="h-8 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               <Send className="h-3.5 w-3.5" />
               {t.saveAndSubmit}
+              <kbd
+                dir="ltr"
+                className="hidden sm:inline rounded border border-white/30 bg-white/15 px-1 py-0.5 font-mono text-[10px] leading-none text-white"
+              >
+                F10
+              </kbd>
             </Button>
           </div>
         }
@@ -508,6 +623,9 @@ export function JournalWorkbench({
           validateRow={validateRow}
           serverErrors={serverErrors}
           showRowDuplicateAction
+          showShortcutHints
+          autoAddRowOnTab
+          actionsRef={gridApiRef}
           defaultNewRow={() => ({
             accountId: '',
             description: '',
@@ -520,6 +638,8 @@ export function JournalWorkbench({
           subtitle={`${postableAccounts.length} ${t.postable} · ${currencyCode}`}
         />
       </ApexFormRegion>
+
+      <JournalShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

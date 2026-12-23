@@ -23,6 +23,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatNumber, formatCurrency } from '@/lib/utils';
 import { downloadCsv } from '@/lib/csv';
+import {
+  resolveHorizontalArrow,
+  shouldExitEditorOnHorizontalArrow,
+  stepGridCell,
+} from '@/lib/grid-navigation';
 import { useI18n } from './I18nProvider';
 
 export type ColumnType = 'text' | 'number' | 'currency' | 'select' | 'date' | 'boolean';
@@ -48,6 +53,15 @@ interface SavedGridView {
   sortConfig: { key: string; direction: 'asc' | 'desc' } | null;
 }
 
+export interface ApexInteractiveGridHandle<T> {
+  addRow: () => void;
+  duplicateActiveRow: () => void;
+  deleteActiveRow: () => void;
+  editActiveCell: () => void;
+  focusSearch: () => void;
+  commitActiveEdit: () => T[];
+}
+
 export interface ApexInteractiveGridProps<T extends { id: string | number }> {
   columns: GridColumn<T>[];
   initialData: T[];
@@ -65,6 +79,9 @@ export interface ApexInteractiveGridProps<T extends { id: string | number }> {
   validateRow?: (row: T) => Record<string, string>;
   serverErrors?: Record<string | number, Record<string, string>>;
   showRowDuplicateAction?: boolean;
+  showShortcutHints?: boolean;
+  autoAddRowOnTab?: boolean;
+  actionsRef?: React.MutableRefObject<ApexInteractiveGridHandle<T> | null>;
   toolbarExtra?: React.ReactNode;
   filterPlaceholder?: string;
   balanceCheck?: {
@@ -111,6 +128,9 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
   validateRow,
   serverErrors,
   showRowDuplicateAction = false,
+  showShortcutHints = false,
+  autoAddRowOnTab = false,
+  actionsRef,
   toolbarExtra,
   filterPlaceholder,
   balanceCheck,
@@ -148,8 +168,10 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
   const [feedback, setFeedback] = useState<{ text: string; tone: 'neutral' | 'error' } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | HTMLSelectElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const skipBlurCommitRef = useRef(false);
+  const selectAllOnEditRef = useRef(true);
 
   useEffect(() => {
     setData(initialData);
@@ -169,8 +191,14 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
     if (editingCell && inputRef.current) {
       inputRef.current.focus();
       if (inputRef.current instanceof HTMLInputElement && inputRef.current.type !== 'checkbox') {
-        inputRef.current.select();
+        if (selectAllOnEditRef.current) {
+          inputRef.current.select();
+        } else if (inputRef.current.type !== 'number' && inputRef.current.type !== 'date') {
+          const len = inputRef.current.value.length;
+          inputRef.current.setSelectionRange(len, len);
+        }
       }
+      selectAllOnEditRef.current = true;
     }
   }, [editingCell]);
 
@@ -284,15 +312,16 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
   };
 
   const startEditing = useCallback(
-    (row: T, col: GridColumn<T>) => {
+    (row: T, col: GridColumn<T>, initialOverride?: string) => {
       if (readOnly || col.editable === false) return;
       const rowId = getRowId(row);
       if (deletedRowIds.has(rowId)) return;
       skipBlurCommitRef.current = false;
+      selectAllOnEditRef.current = initialOverride === undefined;
       setFocusedCell({ rowId, key: col.key });
       setSelectedRowId(rowId);
       setEditingCell({ rowId, key: col.key });
-      setEditValue(row[col.key] ?? '');
+      setEditValue(initialOverride !== undefined ? initialOverride : (row[col.key] ?? ''));
     },
     [readOnly, getRowId, deletedRowIds],
   );
@@ -328,84 +357,135 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
       const cell = tableRef.current?.querySelector<HTMLElement>(
         `[data-cell-row="${CSS.escape(String(rowId))}"][data-cell-col="${CSS.escape(key)}"]`,
       );
-      cell?.focus();
+      if (cell) {
+        cell.focus();
+        cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
     });
   };
 
-  const moveFocus = (rowIdx: number, colIdx: number, direction: 'next' | 'prev' | 'up' | 'down') => {
-    if (filteredData.length === 0 || visibleCols.length === 0) return;
-    let nextRow = rowIdx;
-    let nextCol = colIdx;
+  const canAutoAppendOnTab =
+    autoAddRowOnTab && !readOnly && !searchQuery.trim() && activeFilters.length === 0;
 
-    if (direction === 'up') nextRow = Math.max(0, rowIdx - 1);
-    else if (direction === 'down') nextRow = Math.min(filteredData.length - 1, rowIdx + 1);
-    else if (direction === 'next') {
-      if (colIdx < visibleCols.length - 1) nextCol = colIdx + 1;
-      else if (rowIdx < filteredData.length - 1) {
-        nextRow = rowIdx + 1;
-        nextCol = 0;
-      }
-    } else if (direction === 'prev') {
-      if (colIdx > 0) nextCol = colIdx - 1;
-      else if (rowIdx > 0) {
-        nextRow = rowIdx - 1;
-        nextCol = visibleCols.length - 1;
-      }
+  const moveFocus = (
+    rowIdx: number,
+    colIdx: number,
+    direction: 'next' | 'prev' | 'up' | 'down' | 'row-start' | 'row-end' | 'grid-start' | 'grid-end',
+    options?: { autoAppendAtEnd?: boolean },
+  ): 'moved' | 'appended' | 'boundary' => {
+    const result = stepGridCell(
+      { rowIdx, colIdx },
+      direction,
+      filteredData.length,
+      visibleCols.length,
+      { wrapRows: true, autoAppendAtEnd: options?.autoAppendAtEnd },
+    );
+    if (result.kind === 'append-row') {
+      handleAddRow();
+      return 'appended';
     }
-
-    const targetRow = filteredData[nextRow];
-    const targetCol = visibleCols[nextCol];
+    if (result.kind === 'boundary') {
+      return 'boundary';
+    }
+    const targetRow = filteredData[result.rowIdx];
+    const targetCol = visibleCols[result.colIdx];
     if (targetRow && targetCol) {
       focusCellElement(getRowId(targetRow), targetCol.key);
+      return 'moved';
     }
+    return 'boundary';
   };
 
-  const moveEditFocus = (rowIdx: number, colKey: string, backwards: boolean) => {
-    if (editableVisibleCols.length === 0) return;
+  const moveEditFocus = (rowIdx: number, colKey: string, backwards: boolean): boolean => {
+    if (editableVisibleCols.length === 0) return false;
     const edIdx = editableVisibleCols.findIndex((c) => c.key === colKey);
-    if (edIdx === -1) return;
+    if (edIdx === -1) return false;
 
-    let nextRow = rowIdx;
-    let nextEdIdx = backwards ? edIdx - 1 : edIdx + 1;
-    if (nextEdIdx >= editableVisibleCols.length) {
-      nextEdIdx = 0;
-      nextRow = rowIdx + 1;
-    } else if (nextEdIdx < 0) {
-      nextEdIdx = editableVisibleCols.length - 1;
-      nextRow = rowIdx - 1;
+    const result = stepGridCell(
+      { rowIdx, colIdx: edIdx },
+      backwards ? 'prev' : 'next',
+      filteredData.length,
+      editableVisibleCols.length,
+      { wrapRows: true, autoAppendAtEnd: !backwards && canAutoAppendOnTab },
+    );
+    if (result.kind === 'append-row') {
+      handleAddRow();
+      return true;
     }
-    const targetRow = filteredData[nextRow];
-    const targetCol = editableVisibleCols[nextEdIdx];
+    if (result.kind === 'boundary') {
+      return false;
+    }
+    const targetRow = filteredData[result.rowIdx];
+    const targetCol = editableVisibleCols[result.colIdx];
     if (targetRow && targetCol) {
       requestAnimationFrame(() => startEditing(targetRow, targetCol));
+      return true;
     }
+    return false;
   };
 
   // Keyboard navigation while editing a cell
   const handleEditorKeyDown = (
-    e: React.KeyboardEvent,
+    e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>,
     rowIdx: number,
     col: GridColumn<T>,
+    colIdx: number,
   ) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       skipBlurCommitRef.current = true;
       commitEdit();
-      if (rowIdx < filteredData.length - 1) {
-        const nextRow = filteredData[rowIdx + 1];
-        focusCellElement(getRowId(nextRow), col.key);
-      } else {
-        focusCellElement(getRowId(filteredData[rowIdx]), col.key);
+      const result = stepGridCell(
+        { rowIdx, colIdx },
+        e.shiftKey ? 'up' : 'down',
+        filteredData.length,
+        visibleCols.length,
+      );
+      if (result.kind === 'cell') {
+        const targetRow = filteredData[result.rowIdx];
+        if (targetRow) {
+          focusCellElement(getRowId(targetRow), col.key);
+          return;
+        }
       }
+      focusCellElement(getRowId(filteredData[rowIdx]), col.key);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       cancelEdit();
       focusCellElement(getRowId(filteredData[rowIdx]), col.key);
     } else if (e.key === 'Tab') {
+      skipBlurCommitRef.current = true;
+      commitEdit();
+      const moved = moveEditFocus(rowIdx, col.key, e.shiftKey);
+      if (moved) {
+        e.preventDefault();
+      } else {
+        // Stay on cell boundary gracefully if native Tab leaves grid
+        focusCellElement(getRowId(filteredData[rowIdx]), col.key);
+      }
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if (col.type === 'select') return;
       e.preventDefault();
       skipBlurCommitRef.current = true;
       commitEdit();
-      moveEditFocus(rowIdx, col.key, e.shiftKey);
+      moveFocus(rowIdx, colIdx, e.key === 'ArrowUp' ? 'up' : 'down');
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const target = e.currentTarget;
+      const isInput = target instanceof HTMLInputElement;
+      const inputType = col.type === 'select' ? 'select' : isInput ? target.type : 'text';
+      const canExit = shouldExitEditorOnHorizontalArrow({
+        key: e.key,
+        isRtl: dir === 'rtl',
+        inputType,
+        valueLength: isInput ? target.value.length : 0,
+        selectionStart: isInput ? target.selectionStart : null,
+        selectionEnd: isInput ? target.selectionEnd : null,
+      });
+      if (!canExit) return;
+      e.preventDefault();
+      skipBlurCommitRef.current = true;
+      commitEdit();
+      moveFocus(rowIdx, colIdx, resolveHorizontalArrow(e.key, dir === 'rtl'));
     }
   };
 
@@ -418,31 +498,93 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
     colIdx: number,
   ) => {
     if (editingCell) return;
+    const isRtl = dir === 'rtl';
+
     if (e.key === 'Enter' || e.key === 'F2') {
       if (!readOnly && col.editable !== false) {
         e.preventDefault();
         startEditing(row, col);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        moveFocus(rowIdx, colIdx, e.shiftKey ? 'up' : 'down');
       }
       return;
     }
-    const isRtl = dir === 'rtl';
+
+    if (e.key === 'Tab') {
+      const outcome = moveFocus(rowIdx, colIdx, e.shiftKey ? 'prev' : 'next', {
+        autoAppendAtEnd: !e.shiftKey && canAutoAppendOnTab,
+      });
+      if (outcome !== 'boundary') {
+        e.preventDefault();
+      }
+      return;
+    }
+
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       moveFocus(rowIdx, colIdx, 'up');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       moveFocus(rowIdx, colIdx, 'down');
-    } else if (e.key === 'ArrowRight') {
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      moveFocus(rowIdx, colIdx, isRtl ? 'prev' : 'next');
-    } else if (e.key === 'ArrowLeft') {
+      moveFocus(rowIdx, colIdx, resolveHorizontalArrow(e.key, isRtl));
+    } else if (e.key === 'Home') {
       e.preventDefault();
-      moveFocus(rowIdx, colIdx, isRtl ? 'next' : 'prev');
+      moveFocus(rowIdx, colIdx, e.ctrlKey || e.metaKey ? 'grid-start' : 'row-start');
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      moveFocus(rowIdx, colIdx, e.ctrlKey || e.metaKey ? 'grid-end' : 'row-end');
+    } else if (e.key === ' ' && col.type === 'boolean' && !readOnly && col.editable !== false) {
+      e.preventDefault();
+      const rowId = getRowId(row);
+      if (deletedRowIds.has(rowId)) return;
+      updateRows((prev) =>
+        prev.map((r) => (getRowId(r) === rowId ? ({ ...r, [col.key]: !Boolean(r[col.key]) } as T) : r)),
+      );
+      if (!newRowIds.has(rowId)) {
+        setDirtyRowIds((prev) => new Set(prev).add(rowId));
+      }
+    } else if (
+      !readOnly &&
+      col.editable !== false &&
+      col.type !== 'select' &&
+      col.type !== 'boolean' &&
+      col.type !== 'date' &&
+      e.key.length === 1 &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      if ((col.type === 'number' || col.type === 'currency') && !/[0-9.-]/.test(e.key)) {
+        return;
+      }
+      e.preventDefault();
+      startEditing(row, col, e.key);
     }
   };
 
+  const commitActiveEdit = useCallback((): T[] => {
+    if (!editingCell) return data;
+    const { rowId, key } = editingCell;
+    const col = columns.find((c) => c.key === key);
+    const finalValue = coerceValue(col, editValue);
+    const next = data.map((row) => (getRowId(row) === rowId ? { ...row, [key]: finalValue } : row));
+    skipBlurCommitRef.current = true;
+    setEditingCell(null);
+    setData(next);
+    onRowsChange?.(next);
+    if (!newRowIds.has(rowId)) {
+      setDirtyRowIds((prev) => new Set(prev).add(rowId));
+    }
+    return next;
+  }, [editingCell, data, columns, editValue, getRowId, onRowsChange, newRowIds]);
+
   // Add new row
-  const handleAddRow = () => {
+  const handleAddRow = useCallback(() => {
+    if (readOnly) return;
+    const baseRows = editingCell ? commitActiveEdit() : data;
     const tempId = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newRecord: any = { [primaryKey]: tempId };
     columns.forEach((col) => {
@@ -454,14 +596,16 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
       Object.assign(newRecord, defaultNewRow(), { [primaryKey]: tempId });
     }
 
-    updateRows((prev) => [...prev, newRecord]);
+    const next = [...baseRows, newRecord];
+    setData(next);
+    onRowsChange?.(next);
     setNewRowIds((prev) => new Set(prev).add(tempId));
     setSelectedRowId(tempId);
-    const firstEditable = columns.find((c) => c.editable !== false);
+    const firstEditable = visibleCols.find((c) => c.editable !== false) ?? columns.find((c) => c.editable !== false);
     if (firstEditable) {
       requestAnimationFrame(() => startEditing(newRecord, firstEditable));
     }
-  };
+  }, [readOnly, editingCell, commitActiveEdit, data, primaryKey, columns, defaultNewRow, onRowsChange, visibleCols, startEditing]);
 
   const duplicateRowById = useCallback(
     (rowId: string | number) => {
@@ -524,28 +668,103 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
     duplicateRowById(selectedRowId);
   };
 
+  const deleteRowById = useCallback(
+    (targetId: string | number) => {
+      if (readOnly) return;
+      if (editingCell?.rowId === targetId) {
+        skipBlurCommitRef.current = true;
+        setEditingCell(null);
+      }
+      if (newRowIds.has(targetId) || hideSaveBar) {
+        const idx = filteredData.findIndex((r) => getRowId(r) === targetId);
+        const fallbackRow =
+          idx !== -1 ? filteredData[idx + 1] ?? filteredData[idx - 1] ?? null : null;
+        updateRows((prev) => prev.filter((r) => getRowId(r) !== targetId));
+        if (newRowIds.has(targetId)) {
+          setNewRowIds((prev) => {
+            const next = new Set(prev);
+            next.delete(targetId);
+            return next;
+          });
+        }
+        if (fallbackRow) {
+          const nextId = getRowId(fallbackRow);
+          setSelectedRowId(nextId);
+          const colKey = focusedCell?.key ?? visibleCols.find((c) => c.editable !== false)?.key;
+          if (colKey) focusCellElement(nextId, colKey);
+        } else {
+          setSelectedRowId(null);
+          setFocusedCell(null);
+        }
+      } else {
+        setDeletedRowIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(targetId)) next.delete(targetId);
+          else next.add(targetId);
+          return next;
+        });
+      }
+    },
+    [readOnly, editingCell, newRowIds, hideSaveBar, filteredData, getRowId, updateRows, focusedCell, visibleCols],
+  );
+
   const handleDeleteRow = () => {
     if (!selectedRowId) return;
-    if (newRowIds.has(selectedRowId)) {
-      updateRows((prev) => prev.filter((r) => getRowId(r) !== selectedRowId));
-      setNewRowIds((prev) => {
-        const next = new Set(prev);
-        next.delete(selectedRowId);
-        return next;
-      });
-      setSelectedRowId(null);
-    } else if (hideSaveBar) {
-      updateRows((prev) => prev.filter((r) => getRowId(r) !== selectedRowId));
-      setSelectedRowId(null);
-    } else {
-      setDeletedRowIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(selectedRowId)) next.delete(selectedRowId);
-        else next.add(selectedRowId);
-        return next;
-      });
-    }
+    deleteRowById(selectedRowId);
   };
+
+  const editActiveCell = useCallback(() => {
+    if (readOnly || editingCell) return;
+    const firstEditable = visibleCols.find((c) => c.editable !== false);
+    if (!firstEditable) return;
+    const targetRowId = focusedCell?.rowId ?? selectedRowId ?? (filteredData[0] ? getRowId(filteredData[0]) : null);
+    if (targetRowId === null) return;
+    const row = data.find((r) => getRowId(r) === targetRowId);
+    if (!row) return;
+    const targetCol =
+      visibleCols.find((c) => c.key === focusedCell?.key && c.editable !== false) ?? firstEditable;
+    startEditing(row, targetCol);
+  }, [readOnly, editingCell, visibleCols, focusedCell, selectedRowId, filteredData, getRowId, data, startEditing]);
+
+  const focusSearch = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+
+  useEffect(() => {
+    if (!actionsRef) return;
+    actionsRef.current = {
+      addRow: handleAddRow,
+      duplicateActiveRow: () => {
+        const targetId =
+          editingCell?.rowId ??
+          focusedCell?.rowId ??
+          selectedRowId ??
+          (filteredData.length > 0 ? getRowId(filteredData[filteredData.length - 1]) : null);
+        if (targetId !== null) duplicateRowById(targetId);
+      },
+      deleteActiveRow: () => {
+        const targetId = editingCell?.rowId ?? focusedCell?.rowId ?? selectedRowId;
+        if (targetId !== null) deleteRowById(targetId);
+      },
+      editActiveCell,
+      focusSearch,
+      commitActiveEdit,
+    };
+  }, [
+    actionsRef,
+    handleAddRow,
+    editingCell,
+    focusedCell,
+    selectedRowId,
+    filteredData,
+    getRowId,
+    duplicateRowById,
+    deleteRowById,
+    editActiveCell,
+    focusSearch,
+    commitActiveEdit,
+  ]);
 
   const handleRevert = () => {
     updateRows(() => [...originalData]);
@@ -711,8 +930,10 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
           <div className="relative min-w-[190px] sm:min-w-[240px]">
             <Search className="absolute start-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
             <Input
+              ref={searchInputRef}
               type="text"
-              placeholder={filterPlaceholder || t.igSearchPlaceholder}
+              placeholder={filterPlaceholder || (showShortcutHints ? `${t.igSearchPlaceholder} (F3)` : t.igSearchPlaceholder)}
+              title={showShortcutHints ? `${t.scSearch} (F3)` : undefined}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="ps-8 pe-7 h-8 text-xs bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700"
@@ -806,10 +1027,16 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
               variant="outline"
               size="sm"
               onClick={handleAddRow}
+              title={showShortcutHints ? `${t.scAddRow} (F4)` : undefined}
               className="h-8 text-xs gap-1 border-emerald-600/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
             >
               <Plus className="h-3.5 w-3.5" />
               {t.igAddRow}
+              {showShortcutHints && (
+                <kbd className="ms-1 hidden sm:inline rounded border border-emerald-600/20 bg-emerald-50 px-1 py-0.5 font-mono text-[10px] leading-none text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  F4
+                </kbd>
+              )}
             </Button>
 
             {selectedRowId && (
@@ -819,16 +1046,23 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                   variant="outline"
                   size="sm"
                   onClick={handleDuplicateRow}
+                  title={showShortcutHints ? `${t.scDuplicateRow} (F6)` : undefined}
                   className="h-8 text-xs gap-1 text-slate-600 dark:text-slate-300"
                 >
                   <Copy className="h-3 w-3" />
                   <span className="hidden sm:inline">{t.igDuplicate}</span>
+                  {showShortcutHints && (
+                    <kbd className="ms-1 hidden sm:inline rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[10px] leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                      F6
+                    </kbd>
+                  )}
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={handleDeleteRow}
+                  title={showShortcutHints ? `${t.scDeleteRow} (F8)` : undefined}
                   className={`h-8 text-xs gap-1 ${
                     deletedRowIds.has(selectedRowId)
                       ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30'
@@ -839,6 +1073,11 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                   <span className="hidden sm:inline">
                     {deletedRowIds.has(selectedRowId) ? t.igRestoreRow : t.igDeleteRow}
                   </span>
+                  {showShortcutHints && (
+                    <kbd className="ms-1 hidden sm:inline rounded border border-rose-200 bg-rose-50 px-1 py-0.5 font-mono text-[10px] leading-none text-rose-600 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300">
+                      F8
+                    </kbd>
+                  )}
                 </Button>
               </>
             )}
@@ -1081,7 +1320,7 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
 
       {/* Main Grid */}
       <div className="w-full overflow-x-auto select-text min-h-[200px]">
-        <table ref={tableRef} className="w-full caption-bottom text-xs border-collapse">
+        <table ref={tableRef} className="data w-full caption-bottom text-xs border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 sticky top-0 z-10">
               <th className="w-10 px-3 py-2.5 text-center text-[11px] font-semibold text-slate-400 select-none">
@@ -1209,7 +1448,9 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                       return (
                         <td
                           key={col.key}
-                          tabIndex={0}
+                          tabIndex={
+                            isFocused || (!focusedCell && rowIdx === 0 && colIdx === 0) ? 0 : -1
+                          }
                           data-cell-row={String(rowId)}
                           data-cell-col={col.key}
                           title={cellError}
@@ -1240,7 +1481,7 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                                     if (!skipBlurCommitRef.current) commitEdit();
                                     skipBlurCommitRef.current = false;
                                   }}
-                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col)}
+                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col, colIdx)}
                                   className="w-full h-full text-xs bg-transparent border-0 outline-none p-0"
                                 >
                                   <option value="">—</option>
@@ -1260,7 +1501,7 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                                     if (!skipBlurCommitRef.current) commitEdit();
                                     skipBlurCommitRef.current = false;
                                   }}
-                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col)}
+                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col, colIdx)}
                                   className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                                 />
                               ) : (
@@ -1281,7 +1522,7 @@ export function ApexInteractiveGrid<T extends { id: string | number }>({
                                     if (!skipBlurCommitRef.current) commitEdit();
                                     skipBlurCommitRef.current = false;
                                   }}
-                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col)}
+                                  onKeyDown={(e) => handleEditorKeyDown(e, rowIdx, col, colIdx)}
                                   className={`w-full h-full text-xs bg-transparent border-0 outline-none p-0 ${
                                     col.type === 'number' || col.type === 'currency' ? 'font-mono' : ''
                                   }`}

@@ -225,6 +225,27 @@ export interface Translations {
   secondsRemaining: string;
   hashChainVerified: string;
   verifyChainIntegrity: string;
+
+  // Keyboard shortcuts
+  scTitle: string;
+  scSubtitle: string;
+  scCategoryWorkbench: string;
+  scCategoryRows: string;
+  scCategoryNavigation: string;
+  scHelp: string;
+  scEditCell: string;
+  scSearch: string;
+  scAddRow: string;
+  scDuplicateRow: string;
+  scAutoBalance: string;
+  scDeleteRow: string;
+  scSaveDraft: string;
+  scSaveSubmit: string;
+  scNavigate: string;
+  scCommitDown: string;
+  scNextCell: string;
+  scCancel: string;
+  scButtonLabel: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -446,6 +467,26 @@ export const translations: Record<Language, Translations> = {
     secondsRemaining: 'seconds remaining',
     hashChainVerified: 'Cryptographic hash-chain verified',
     verifyChainIntegrity: 'Verify Chain Integrity',
+
+    scTitle: 'Keyboard Shortcuts',
+    scSubtitle: 'Fast function-key workflows for multi-line journal entry.',
+    scCategoryWorkbench: 'Journal Actions',
+    scCategoryRows: 'Grid & Lines',
+    scCategoryNavigation: 'Cell Editing & Navigation',
+    scHelp: 'Show or close keyboard shortcuts',
+    scEditCell: 'Edit active cell',
+    scSearch: 'Focus quick search box',
+    scAddRow: 'Add new journal line',
+    scDuplicateRow: 'Duplicate active line below',
+    scAutoBalance: 'Auto-balance debit & credit',
+    scDeleteRow: 'Delete active line',
+    scSaveDraft: 'Save draft / Update draft',
+    scSaveSubmit: 'Save & submit for approval',
+    scNavigate: 'Move between grid cells',
+    scCommitDown: 'Edit cell / Commit & move down',
+    scNextCell: 'Next / previous editable cell',
+    scCancel: 'Cancel edit / Close dialog',
+    scButtonLabel: 'Shortcuts',
   },
   ar: {
     appName: 'ممكن المالي الأساسي',
@@ -665,5 +706,25 @@ export const translations: Record<Language, Translations> = {
     secondsRemaining: 'ثانية متبقية',
     hashChainVerified: 'تم التحقق من سلامة السلسلة التشفيرية للتدقيق',
     verifyChainIntegrity: 'التحقق من سلامة السلسلة',
+
+    scTitle: 'اختصارات لوحة المفاتيح',
+    scSubtitle: 'إجراءات سريعة بمفاتيح الوظائف لإدخال القيود متعددة الأسطر.',
+    scCategoryWorkbench: 'إجراءات القيد',
+    scCategoryRows: 'الشبكة والأسطر',
+    scCategoryNavigation: 'تحرير الخلايا والتنقل',
+    scHelp: 'عرض أو إغلاق اختصارات لوحة المفاتيح',
+    scEditCell: 'تحرير الخلية النشطة',
+    scSearch: 'التركيز على مربع البحث السريع',
+    scAddRow: 'إضافة سطر قيد جديد',
+    scDuplicateRow: 'تكرار السطر النشط أدناه',
+    scAutoBalance: 'موازنة تلقائية للمدين والدائن',
+    scDeleteRow: 'حذف السطر النشط',
+    scSaveDraft: 'حفظ كمسودة / تحديث المسودة',
+    scSaveSubmit: 'حفظ وتقديم للاعتماد',
+    scNavigate: 'التنقل بين خلايا الشبكة',
+    scCommitDown: 'تحرير الخلية / حفظ والانتقال للأسفل',
+    scNextCell: 'الخلية القابلة للتحرير التالية / السابقة',
+    scCancel: 'إلغاء التحرير / إغلاق النافذة',
+    scButtonLabel: 'الاختصارات',
   },
 };
