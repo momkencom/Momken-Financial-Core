@@ -1,21 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import {
-  Grid3X3,
-  Keyboard,
-  Sparkles,
-  Zap,
-  Layers,
-  CheckCircle2,
-  Sliders,
-  Table,
-} from 'lucide-react';
+import { Keyboard, Layers, Zap } from 'lucide-react';
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { ApexInteractiveGrid, GridColumn } from '@/components/apex/ApexInteractiveGrid';
-import { ApexFormRegion } from '@/components/apex/ApexForm';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 
 interface SampleTransaction {
   id: string;
@@ -30,6 +19,7 @@ interface SampleTransaction {
 }
 
 export default function InteractiveGridDemoPage() {
+  const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
   const [data, setData] = useState<SampleTransaction[]>([
     {
       id: 'tx-1',
@@ -90,12 +80,7 @@ export default function InteractiveGridDemoPage() {
 
   const columns: GridColumn<SampleTransaction>[] = [
     { key: 'trxNumber', label: 'Transaction #', width: '130px', editable: false },
-    {
-      key: 'category',
-      label: 'Category',
-      type: 'text',
-      width: '200px',
-    },
+    { key: 'category', label: 'Category', type: 'text', width: '200px' },
     {
       key: 'department',
       label: 'Department',
@@ -126,13 +111,7 @@ export default function InteractiveGridDemoPage() {
       aggregate: 'sum',
       width: '120px',
     },
-    {
-      key: 'isTaxable',
-      label: 'Taxable',
-      type: 'boolean',
-      width: '90px',
-      align: 'center',
-    },
+    { key: 'isTaxable', label: 'Taxable', type: 'boolean', width: '90px', align: 'center' },
     {
       key: 'status',
       label: 'Status',
@@ -153,14 +132,23 @@ export default function InteractiveGridDemoPage() {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      {/* 1. Header */}
       <ApexPageHeader
         breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Interactive Grid Studio' }]}
         title="Oracle APEX Interactive Grid Studio"
-        subtitle="High-density data workbench featuring cell-level in-line editing, batch persistence, Excel-style keyboard shortcuts, column operations, and real-time aggregations."
+        subtitle="Client-side component sandbox for testing inline editing, batch change tracking, filtering, sorting, and CSV export."
+        actions={<Badge variant="warning">Local UI Sandbox</Badge>}
       />
 
-      {/* 2. Interactive Grid Feature Highlights Banner */}
+      <div className="rounded-lg border border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/20 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+        This studio uses local browser sample rows only so you can test the Interactive Grid UX without modifying ledger data. For live financial records, use <strong>Accounting &amp; Ledger</strong>.
+      </div>
+
+      {sandboxStatus && (
+        <div role="status" className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 px-4 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+          {sandboxStatus}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-xl border border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
@@ -168,39 +156,48 @@ export default function InteractiveGridDemoPage() {
             In-Line Cell Editing
           </div>
           <p className="text-xs text-slate-500">
-            Double-click or press Enter on any cell to activate in-place editing across text, number, date, and select controls.
+            Double-click any editable cell to modify text, number, date, boolean, and select values in place.
           </p>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
             <Keyboard className="h-4 w-4 text-sky-600" />
-            Excel Keyboard Workflow
+            Keyboard Workflow
           </div>
           <p className="text-xs text-slate-500">
-            Navigate with Arrow keys, advance with Tab / Shift+Tab, commit edits with Enter, and revert cells with Esc.
+            Advance with Tab, commit edits with Enter, and cancel inline edits with Esc.
           </p>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
             <Layers className="h-4 w-4 text-purple-600" />
-            Batch Transactions
+            Batch Tracking
           </div>
           <p className="text-xs text-slate-500">
-            Changes are tracked in memory (New *, Modified ●, Deleted ×) and committed to the backend in a single atomic save.
+            Changes are tracked locally as New (*), Modified (●), and Deleted (×) before applying.
           </p>
         </div>
       </div>
 
-      {/* 3. The Interactive Grid */}
       <ApexInteractiveGrid
         columns={columns}
         initialData={data}
-        title="Corporate Expenditure Transactions (APEX IG)"
-        subtitle="Try editing amounts, changing departments, adding new rows (+ Add Row), or filtering by category."
-        onSave={(changes) => {
-          console.log('Committed batch changes:', changes);
+        title="Sandbox Expenditure Grid"
+        subtitle="Edits apply strictly in browser memory for UX testing."
+        onSave={({ modified, added, deleted }) => {
+          setData((prev) => {
+            const deletedSet = new Set(deleted);
+            const modMap = new Map(modified.map((r) => [r.id, r]));
+            const remaining = prev
+              .filter((r) => !deletedSet.has(r.id))
+              .map((r) => modMap.get(r.id) ?? r);
+            return [...added, ...remaining];
+          });
+          setSandboxStatus(
+            `Applied locally in sandbox: ${added.length} added, ${modified.length} modified, ${deleted.length} deleted.`,
+          );
         }}
       />
     </div>
