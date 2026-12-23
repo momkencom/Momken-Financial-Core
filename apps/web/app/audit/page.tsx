@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { ApexInteractiveGrid, GridColumn } from '@/components/apex/ApexInteractiveGrid';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -63,6 +64,7 @@ interface AuditRow {
 const PAGE_SIZE = 50;
 
 export default function AuditPage() {
+  const { t } = useI18n();
   const [events, setEvents] = useState<AuditEventItem[]>([]);
   const [availableActions, setAvailableActions] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
@@ -240,9 +242,9 @@ export default function AuditPage() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <ApexPageHeader
-        breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Audit Log' }]}
-        title="Tamper-Evident Cryptographic Audit Log"
-        subtitle="Live company-scoped authentication, RBAC, organization, and ledger events verified against a SHA-256 hash-chain."
+        breadcrumbs={[{ label: t.home, href: '/' }, { label: t.auditLog }]}
+        title={t.auditTitle}
+        subtitle={t.auditSubtitle}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -253,18 +255,18 @@ export default function AuditPage() {
               className="gap-1.5 text-xs"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isVerifying ? 'animate-spin' : ''}`} />
-              Verify Chain Integrity
+              {t.verifyChainIntegrity}
             </Button>
             <a href={exportUrl('csv')} download>
               <Button size="sm" variant="outline" className="gap-1.5 text-xs">
                 <Download className="h-3.5 w-3.5" />
-                Export CSV
+                {t.exportCsv}
               </Button>
             </a>
             <a href={exportUrl('json')} download>
               <Button size="sm" variant="outline" className="gap-1.5 text-xs">
                 <Download className="h-3.5 w-3.5" />
-                Export JSON
+                {t.exportJson}
               </Button>
             </a>
           </div>
@@ -353,16 +355,16 @@ export default function AuditPage() {
       >
         <div className="space-y-1">
           <label htmlFor="audit-search" className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Search
+            {t.search}
           </label>
           <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+            <Search className="absolute start-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
             <Input
               id="audit-search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Actor, target, action, metadata…"
-              className="pl-8 h-9 text-xs"
+              className="ps-8 h-9 text-xs"
             />
           </div>
         </div>
@@ -410,10 +412,10 @@ export default function AuditPage() {
         </div>
         <div className="flex gap-2">
           <Button type="submit" size="sm" className="h-9 text-xs bg-emerald-600 hover:bg-emerald-700 text-white">
-            Apply
+            {t.apply}
           </Button>
           <Button type="button" variant="outline" size="sm" className="h-9 text-xs" onClick={resetFilters}>
-            Reset
+            {t.reset}
           </Button>
         </div>
       </form>
@@ -448,7 +450,7 @@ export default function AuditPage() {
             className="h-8 text-xs gap-1.5"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t.refresh}
           </Button>
         }
       />

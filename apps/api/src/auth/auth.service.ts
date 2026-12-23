@@ -260,16 +260,34 @@ export class AuthService {
   private get mfaEncryptionKey(): string { const key = process.env.MFC_MFA_ENCRYPTION_KEY ?? ''; assertTotpEncryptionKey(key); return key; }
   private hashRecoveryCode(code: string): string { const normalized = code.replace(/-/g, '').toLowerCase(); return this.hash(/^[0-9a-f]{32}$/.test(normalized) ? normalized : `invalid:${code}`); }
   assertCsrf(cookieToken: string | undefined, headerToken: string | undefined): void { if (!cookieToken || !headerToken || cookieToken.length < 32 || headerToken.length !== cookieToken.length) throw new ForbiddenException('CSRF validation failed.'); const a = Buffer.from(cookieToken), b = Buffer.from(headerToken); if (!timingSafeEqual(a, b)) throw new ForbiddenException('CSRF validation failed.'); }
+  private normalizeHostForProtocol(rawHost: string | undefined, protocol: string): string {
+    const candidate = rawHost?.split(',')[0]?.trim();
+    if (!candidate || /[\s@/\\]/.test(candidate)) return '';
+    try {
+      return new URL(`${protocol}//${candidate}`).host.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
   assertCsrfRequest(request: { headers?: Record<string, string | string[] | undefined> }, headerToken: string | undefined): void {
     const originHeader = request.headers?.origin;
     const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
     if (origin) {
+      let originUrl: URL;
+      try {
+        originUrl = new URL(origin);
+      } catch {
+        throw new ForbiddenException('CSRF origin validation failed.');
+      }
+      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+        throw new ForbiddenException('CSRF origin validation failed.');
+      }
       const forwardedHost = request.headers?.['x-forwarded-host'];
       const hostHeader = Array.isArray(forwardedHost) ? forwardedHost[0] : (forwardedHost ?? (Array.isArray(request.headers?.host) ? request.headers?.host[0] : request.headers?.host));
-      const allowedHost = hostHeader?.split(',')[0]?.trim();
-      let originHost = '';
-      try { originHost = new URL(origin).host; } catch { throw new ForbiddenException('CSRF origin validation failed.'); }
-      if (allowedHost && originHost !== allowedHost) throw new ForbiddenException('CSRF origin validation failed.');
+      const allowedHost = this.normalizeHostForProtocol(hostHeader, originUrl.protocol);
+      if (!allowedHost || originUrl.host.toLowerCase() !== allowedHost) {
+        throw new ForbiddenException('CSRF origin validation failed.');
+      }
     }
     const cookieHeader = request.headers?.cookie;
     const rawCookie = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;

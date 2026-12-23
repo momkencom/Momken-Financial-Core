@@ -1,14 +1,30 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  FileText,
+  Pencil,
+  Plus,
+  Printer,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { ApexInteractiveGrid, GridColumn } from '@/components/apex/ApexInteractiveGrid';
 import { ApexFormRegion, ApexFormField } from '@/components/apex/ApexForm';
+import { JournalWorkbench, WorkbenchBranch } from '@/components/apex/JournalWorkbench';
+import { FullJournal, JournalDetailDrawer } from '@/components/apex/JournalDetailDrawer';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { Input } from '@/components/ui/input';
 import { apiFetch, apiMutate } from '@/lib/api';
+import { downloadCsv } from '@/lib/csv';
 
 interface AccountRow {
   id: string;
@@ -34,6 +50,7 @@ interface JournalRow {
   journalNumber: string | null;
   entryDate: string;
   description: string;
+  reference: string | null;
   status: string;
   currencyCode: string;
   totalDebitMinor: number;
@@ -44,6 +61,7 @@ interface JournalRow {
 interface TrialBalanceResponse {
   currencyCode: string;
   decimalPlaces: number;
+  filters?: { fromDate: string | null; toDate: string | null; periodCode: string | null };
   totalDebitMinor: number;
   totalCreditMinor: number;
   balanced: boolean;
@@ -61,9 +79,35 @@ interface TrialBalanceResponse {
   }>;
 }
 
+interface AccountLedgerResponse {
+  currencyCode: string;
+  decimalPlaces: number;
+  filters?: { fromDate: string | null; toDate: string | null; periodCode: string | null };
+  account: { id: string; code: string; name: string; accountType: string; normalBalance: string };
+  openingBalanceMinor: number;
+  closingBalanceMinor: number;
+  movements: Array<{
+    lineId: string;
+    journalEntryId: string;
+    journalNumber: string | null;
+    entryDate: string;
+    entryDescription: string;
+    lineDescription: string | null;
+    reference: string | null;
+    status: string;
+    debitMinor: number;
+    creditMinor: number;
+    runningBalanceMinor: number;
+  }>;
+}
+
 export default function LedgerPage() {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'coa' | 'journals' | 'reports' | 'periods'>('coa');
   const [journalStatusFilter, setJournalStatusFilter] = useState('');
+  const [journalSearch, setJournalSearch] = useState('');
+  const [journalFromDate, setJournalFromDate] = useState('');
+  const [journalToDate, setJournalToDate] = useState('');
   const fiscalYear = new Date().getFullYear();
 
   useEffect(() => {
@@ -85,30 +129,36 @@ export default function LedgerPage() {
   }, []);
 
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  const [branches, setBranches] = useState<WorkbenchBranch[]>([]);
   const [periods, setPeriods] = useState<PeriodRow[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [loadingPeriods, setLoadingPeriods] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [seedBusy, setSeedBusy] = useState(false);
 
+  // Journals & Drawer & Bulk actions
   const [journals, setJournals] = useState<JournalRow[]>([]);
   const [loadingJournals, setLoadingJournals] = useState(false);
   const [journalBusy, setJournalBusy] = useState(false);
   const [journalError, setJournalError] = useState<string | null>(null);
-  const [journalDate, setJournalDate] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  });
-  const [journalDescription, setJournalDescription] = useState('');
-  const [debitAccountId, setDebitAccountId] = useState('');
-  const [creditAccountId, setCreditAccountId] = useState('');
-  const [journalAmount, setJournalAmount] = useState('');
+  const [journalNotice, setJournalNotice] = useState<string | null>(null);
+  const [selectedJournalIds, setSelectedJournalIds] = useState<Set<string>>(new Set());
+  const [detailJournalId, setDetailJournalId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<FullJournal | null>(null);
 
+  // Reports & GL Drilldown
+  const [reportPeriodId, setReportPeriodId] = useState('');
+  const [reportFromDate, setReportFromDate] = useState('');
+  const [reportToDate, setReportToDate] = useState('');
   const [report, setReport] = useState<any>(null);
   const [trialBalance, setTrialBalance] = useState<TrialBalanceResponse | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [accountLedger, setAccountLedger] = useState<AccountLedgerResponse | null>(null);
+  const [ledgerBusy, setLedgerBusy] = useState(false);
 
+  // Settings & Periods
   const [financeSettings, setFinanceSettings] = useState({
     baseCurrency: 'SAR',
     decimalPlaces: 2,
@@ -131,32 +181,30 @@ export default function LedgerPage() {
       isActive: boolean;
     }>,
   ): AccountRow[] =>
-    rows.map((account) => ({
-      id: account.id,
-      code: account.code,
-      name: account.name,
-      type: account.accountType,
-      normalBalance: account.normalBalance,
-      allowPosting: account.allowPosting,
-      status: account.isActive ? 'ACTIVE' : 'ARCHIVED',
+    rows.map((a) => ({
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      type: a.accountType,
+      normalBalance: a.normalBalance,
+      allowPosting: a.allowPosting,
+      status: a.isActive ? 'ACTIVE' : 'ARCHIVED',
     }));
 
   const loadPeriods = useCallback(async () => {
     setLoadingPeriods(true);
     const periodsResult = await apiFetch<PeriodRow[]>(`/api/finance/periods?fiscalYear=${fiscalYear}`);
-    if (periodsResult.data) {
-      setPeriods(periodsResult.data);
-    } else if (periodsResult.status !== 401) {
-      setLoadError((prev) => prev ?? (periodsResult.error ?? 'Unable to load accounting periods.'));
-    }
+    if (periodsResult.data) setPeriods(periodsResult.data);
     setLoadingPeriods(false);
   }, [fiscalYear]);
 
   useEffect(() => {
     let active = true;
-    const loadLedgerData = async () => {
+    async function load() {
+      setLoadingAccounts(true);
+      setLoadingPeriods(true);
       setLoadError(null);
-      const [accountsResult, periodsResult, settingsResult] = await Promise.all([
+      const [accountsResult, periodsResult, settingsResult, branchResult] = await Promise.all([
         apiFetch<
           Array<{
             id: string;
@@ -175,16 +223,15 @@ export default function LedgerPage() {
           fiscalYearStartMonth: number;
           requireJournalApproval: boolean;
         }>('/api/finance/settings'),
+        apiFetch<WorkbenchBranch[]>('/api/organization/branches'),
       ]);
+
       if (!active) return;
+      if (accountsResult.data) setAccounts(mapAccounts(accountsResult.data));
+      else if (accountsResult.error) setLoadError(accountsResult.error);
 
-      const errs: string[] = [];
-      if (accountsResult.data) {
-        setAccounts(mapAccounts(accountsResult.data));
-      } else if (accountsResult.status !== 401) {
-        errs.push(accountsResult.error ?? 'Unable to load the chart of accounts.');
-      }
-
+      if (periodsResult.data) setPeriods(periodsResult.data);
+      if (branchResult.data) setBranches(branchResult.data);
       if (settingsResult.data) {
         setFinanceSettings({
           baseCurrency: settingsResult.data.baseCurrency,
@@ -193,18 +240,10 @@ export default function LedgerPage() {
           requireJournalApproval: settingsResult.data.requireJournalApproval,
         });
       }
-
-      if (periodsResult.data) {
-        setPeriods(periodsResult.data);
-      } else if (periodsResult.status !== 401) {
-        errs.push(periodsResult.error ?? 'Unable to load accounting periods.');
-      }
-
-      if (errs.length) setLoadError(errs.join(' · '));
       setLoadingAccounts(false);
       setLoadingPeriods(false);
-    };
-    void loadLedgerData();
+    }
+    void load();
     return () => {
       active = false;
     };
@@ -216,8 +255,8 @@ export default function LedgerPage() {
     const seeded = await apiMutate<{ createdCount: number }>('/api/ledger/accounts/seed-starter', {
       method: 'POST',
     });
-    if (!seeded.data) {
-      setLoadError(seeded.error ?? 'Starter accounts could not be created.');
+    if (seeded.error) {
+      setLoadError(seeded.error);
       setSeedBusy(false);
       return;
     }
@@ -232,81 +271,144 @@ export default function LedgerPage() {
         isActive: boolean;
       }>
     >('/api/ledger/accounts');
-    if (refreshed.data) {
-      setAccounts(mapAccounts(refreshed.data));
-    } else {
-      setLoadError(refreshed.error ?? 'Accounts were created but the list could not be refreshed.');
-    }
+    if (refreshed.data) setAccounts(mapAccounts(refreshed.data));
+    else if (refreshed.error) setLoadError(refreshed.error);
     setSeedBusy(false);
   };
 
   const loadJournals = useCallback(async () => {
     setLoadingJournals(true);
     setJournalError(null);
-    const statusQuery = journalStatusFilter ? `&status=${encodeURIComponent(journalStatusFilter)}` : '';
-    const result = await apiFetch<{ items: JournalRow[]; total: number; limit: number; offset: number }>(
-      `/api/ledger/journals?limit=100&offset=0${statusQuery}`,
+    const params = new URLSearchParams({ limit: '200', offset: '0' });
+    if (journalStatusFilter) params.set('status', journalStatusFilter);
+    if (journalSearch.trim()) params.set('search', journalSearch.trim());
+    if (journalFromDate) params.set('fromDate', journalFromDate);
+    if (journalToDate) params.set('toDate', journalToDate);
+    const result = await apiFetch<{ items: JournalRow[]; total: number }>(
+      `/api/ledger/journals?${params.toString()}`,
     );
-    if (result.data) setJournals(result.data.items);
-    else setJournalError(result.error ?? 'Unable to load journal entries.');
+    if (result.data) {
+      setJournals(result.data.items);
+      setSelectedJournalIds((prev) => {
+        const valid = new Set(result.data!.items.map((j) => j.id));
+        return new Set(Array.from(prev).filter((id) => valid.has(id)));
+      });
+    } else {
+      setJournalError(result.error ?? 'Could not load journals.');
+    }
     setLoadingJournals(false);
-  }, [journalStatusFilter]);
+  }, [journalStatusFilter, journalSearch, journalFromDate, journalToDate]);
+
+  const buildReportQuery = useCallback(() => {
+    const params = new URLSearchParams();
+    if (reportPeriodId) params.set('periodId', reportPeriodId);
+    if (reportFromDate) params.set('fromDate', reportFromDate);
+    if (reportToDate) params.set('toDate', reportToDate);
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+  }, [reportPeriodId, reportFromDate, reportToDate]);
 
   const loadReports = useCallback(async () => {
     setReportBusy(true);
     setReportError(null);
-    const [stmtRes, tbRes] = await Promise.all([
-      apiFetch<any>('/api/ledger/reports/financial-statements'),
-      apiFetch<TrialBalanceResponse>('/api/ledger/reports/trial-balance'),
+    const qs = buildReportQuery();
+    const [statements, tb] = await Promise.all([
+      apiFetch<any>(`/api/ledger/reports/financial-statements${qs}`),
+      apiFetch<TrialBalanceResponse>(`/api/ledger/reports/trial-balance${qs}`),
     ]);
-    if (stmtRes.data) setReport(stmtRes.data);
-    if (tbRes.data) setTrialBalance(tbRes.data);
-    if (!stmtRes.data && !tbRes.data) {
-      setReportError(stmtRes.error ?? tbRes.error ?? 'Unable to load financial reports.');
-    }
+    if (statements.error || tb.error) setReportError(statements.error ?? tb.error ?? null);
+    if (statements.data) setReport(statements.data);
+    if (tb.data) setTrialBalance(tb.data);
     setReportBusy(false);
-  }, []);
+  }, [buildReportQuery]);
+
+  const loadAccountLedger = useCallback(
+    async (accountId: string) => {
+      if (!accountId) {
+        setAccountLedger(null);
+        return;
+      }
+      setLedgerBusy(true);
+      const qs = buildReportQuery();
+      const res = await apiFetch<AccountLedgerResponse>(
+        `/api/ledger/reports/account-ledger/${accountId}${qs}`,
+      );
+      if (res.data) setAccountLedger(res.data);
+      else if (res.error) setReportError(res.error);
+      setLedgerBusy(false);
+    },
+    [buildReportQuery],
+  );
 
   useEffect(() => {
     if (activeTab === 'journals') void loadJournals();
-    if (activeTab === 'reports') void loadReports();
-  }, [activeTab, loadJournals, loadReports]);
+    if (activeTab === 'reports') {
+      void loadReports();
+      if (selectedAccountId) void loadAccountLedger(selectedAccountId);
+    }
+  }, [activeTab, loadJournals, loadReports, loadAccountLedger, selectedAccountId]);
 
-  const createJournal = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const openAccountDrilldown = (accountId: string) => {
+    setSelectedAccountId(accountId);
+    setActiveTab('reports');
+    setDetailJournalId(null);
+  };
+
+  const handleBulkAction = async (action: 'submit' | 'approve' | 'post') => {
+    const ids = Array.from(selectedJournalIds);
+    if (ids.length === 0) return;
     setJournalBusy(true);
     setJournalError(null);
-    try {
-      const scale = 10 ** financeSettings.decimalPlaces;
-      const amount = Math.round(Number(journalAmount) * scale);
-      if (!Number.isSafeInteger(amount) || amount <= 0 || Math.abs(Number(journalAmount) * scale - amount) > 1e-7) {
-        throw new Error(`Enter a valid positive amount (${financeSettings.decimalPlaces} decimal places).`);
+    setJournalNotice(null);
+    const res = await apiMutate<{
+      action: string;
+      succeeded: Array<{ id: string }>;
+      failed: Array<{ id: string; error: string }>;
+    }>('/api/ledger/journals/bulk-action', {
+      method: 'POST',
+      body: JSON.stringify({ action, journalIds: ids }),
+    });
+    if (res.error || !res.data) {
+      setJournalError(res.error || 'Bulk action failed.');
+    } else {
+      const ok = res.data.succeeded.length;
+      const fail = res.data.failed.length;
+      if (fail > 0) {
+        setJournalError(
+          `Bulk ${action}: ${ok} succeeded, ${fail} failed (${res.data.failed[0].error}).`,
+        );
+      } else {
+        setJournalNotice(`Bulk ${action}: ${ok} journal(s) updated.`);
       }
-      if (!debitAccountId || !creditAccountId || debitAccountId === creditAccountId) {
-        throw new Error('Choose two different posting accounts.');
-      }
-      const result = await apiMutate('/api/ledger/journals', {
-        method: 'POST',
-        body: JSON.stringify({
-          entryDate: journalDate,
-          description: journalDescription,
-          currencyCode: financeSettings.baseCurrency,
-          idempotencyKey: crypto.randomUUID(),
-          lines: [
-            { accountId: debitAccountId, debitMinor: amount, creditMinor: 0 },
-            { accountId: creditAccountId, debitMinor: 0, creditMinor: amount },
-          ],
-        }),
-      });
-      if (result.error) throw new Error(result.error);
-      setJournalDescription('');
-      setJournalAmount('');
+      setSelectedJournalIds(new Set());
       await loadJournals();
-    } catch (error) {
-      setJournalError(error instanceof Error ? error.message : 'Unable to create journal.');
-    } finally {
-      setJournalBusy(false);
     }
+    setJournalBusy(false);
+  };
+
+  const handleEditDraftById = async (id: string) => {
+    setJournalBusy(true);
+    const res = await apiFetch<FullJournal>(`/api/ledger/journals/${id}`);
+    setJournalBusy(false);
+    if (res.data) {
+      setEditingDraft(res.data);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setJournalError(res.error || 'Unable to load draft journal.');
+    }
+  };
+
+  const handleDeleteDraft = async (id: string) => {
+    setJournalBusy(true);
+    setJournalError(null);
+    const res = await apiMutate(`/api/ledger/journals/${id}`, { method: 'DELETE' });
+    if (res.error) setJournalError(res.error);
+    else {
+      setJournalNotice('Draft journal deleted.');
+      if (editingDraft?.id === id) setEditingDraft(null);
+      await loadJournals();
+    }
+    setJournalBusy(false);
   };
 
   const saveFinanceSettings = async (event: React.FormEvent) => {
@@ -314,11 +416,10 @@ export default function LedgerPage() {
     setSettingsBusy(true);
     setSettingsMessage(null);
     const result = await apiMutate('/api/finance/settings', {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(financeSettings),
     });
-    if (result.error) setSettingsMessage(result.error);
-    else setSettingsMessage('Finance settings saved.');
+    setSettingsMessage(result.error ?? 'Finance settings saved.');
     setSettingsBusy(false);
   };
 
@@ -331,7 +432,7 @@ export default function LedgerPage() {
     });
     if (res.error) setPeriodNotice(res.error);
     else {
-      setPeriodNotice(`Generated 12 monthly periods for FY ${fiscalYear}.`);
+      setPeriodNotice(`FY ${fiscalYear} periods generated.`);
       await loadPeriods();
     }
     setPeriodBusy(null);
@@ -359,32 +460,85 @@ export default function LedgerPage() {
       maximumFractionDigits: decimalPlaces,
     })}`;
 
-  const runJournalAction = async (id: string, action: 'submit' | 'approve' | 'post' | 'reject' | 'reverse') => {
-    if (action === 'reject' && !window.confirm('Reject this submitted journal? This action will be recorded in the audit trail.')) return;
-    if (action === 'reverse' && !window.confirm('Create a reversal for this posted journal? This action will be recorded in the audit trail.')) return;
-    setJournalBusy(true);
-    setJournalError(null);
-    const body =
-      action === 'reject'
-        ? JSON.stringify({ reason: 'Rejected from ledger workspace' })
-        : action === 'reverse'
-        ? JSON.stringify({ reason: 'Reversal from ledger workspace' })
-        : undefined;
-    const result = await apiMutate(`/api/ledger/journals/${id}/${action}`, {
-      method: 'POST',
-      ...(body ? { body } : {}),
-    });
-    if (result.error) setJournalError(result.error);
-    else await loadJournals();
-    setJournalBusy(false);
+  const exportJournalsCsv = () => {
+    downloadCsv(
+      `journals_${new Date().toISOString().slice(0, 10)}.csv`,
+      [t.journals, t.journalEntryDate, t.journalReference, t.journalDescription, t.status, t.currency, t.debit, t.credit],
+      journals.map((j) => [
+        j.journalNumber ?? 'DRAFT',
+        j.entryDate,
+        j.reference ?? '',
+        j.description,
+        j.status,
+        j.currencyCode,
+        (j.totalDebitMinor / 10 ** financeSettings.decimalPlaces).toFixed(financeSettings.decimalPlaces),
+        (j.totalCreditMinor / 10 ** financeSettings.decimalPlaces).toFixed(financeSettings.decimalPlaces),
+      ]),
+    );
+  };
+
+  const exportTrialBalanceCsv = () => {
+    if (!trialBalance) return;
+    const f = 10 ** trialBalance.decimalPlaces;
+    downloadCsv(
+      `trial_balance_${trialBalance.filters?.periodCode ?? 'all'}.csv`,
+      [t.accountCode, t.accountName, t.accountType, t.debit, t.credit, t.balance],
+      trialBalance.accounts.map((a) => [
+        a.code,
+        a.name,
+        a.accountType,
+        (a.debitMinor / f).toFixed(trialBalance.decimalPlaces),
+        (a.creditMinor / f).toFixed(trialBalance.decimalPlaces),
+        (a.signedBalanceMinor / f).toFixed(trialBalance.decimalPlaces),
+      ]),
+    );
+  };
+
+  const exportAccountLedgerCsv = () => {
+    if (!accountLedger) return;
+    const f = 10 ** accountLedger.decimalPlaces;
+    downloadCsv(
+      `gl_${accountLedger.account.code}.csv`,
+      [t.journalEntryDate, t.journals, t.journalReference, t.journalDescription, t.debit, t.credit, t.runningBalance],
+      accountLedger.movements.map((m) => [
+        m.entryDate,
+        m.journalNumber ?? '',
+        m.reference ?? '',
+        m.lineDescription || m.entryDescription,
+        (m.debitMinor / f).toFixed(accountLedger.decimalPlaces),
+        (m.creditMinor / f).toFixed(accountLedger.decimalPlaces),
+        (m.runningBalanceMinor / f).toFixed(accountLedger.decimalPlaces),
+      ]),
+    );
   };
 
   const coaColumns: GridColumn<AccountRow>[] = [
-    { key: 'code', label: 'Code', width: '100px' },
-    { key: 'name', label: 'Account Name', width: '260px' },
+    { key: 'code', label: t.accountCode, width: '100px' },
+    {
+      key: 'name',
+      label: t.accountName,
+      width: '260px',
+      render: (val, row) => (
+        <div className="flex items-center justify-between gap-2">
+          <span>{val}</span>
+          {row.allowPosting && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openAccountDrilldown(row.id);
+              }}
+              className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline shrink-0"
+            >
+              {t.viewLedger}
+            </button>
+          )}
+        </div>
+      ),
+    },
     {
       key: 'type',
-      label: 'Type',
+      label: t.accountType,
       type: 'select',
       width: '130px',
       options: [
@@ -397,31 +551,31 @@ export default function LedgerPage() {
     },
     {
       key: 'normalBalance',
-      label: 'Normal Balance',
+      label: t.normalBalance,
       type: 'select',
-      width: '130px',
+      width: '125px',
       options: [
-        { value: 'DEBIT', label: 'Debit' },
-        { value: 'CREDIT', label: 'Credit' },
+        { value: 'DEBIT', label: t.debit },
+        { value: 'CREDIT', label: t.credit },
       ],
     },
     {
       key: 'allowPosting',
-      label: 'Allow Posting',
+      label: t.postingAllowed,
       type: 'boolean',
-      width: '110px',
+      width: '115px',
       render: (val) => (
-        <Badge variant={val ? 'success' : 'outline'}>{val ? 'Postable' : 'Header only'}</Badge>
+        <Badge variant={val ? 'success' : 'outline'}>{val ? t.postable : t.headerOnly}</Badge>
       ),
     },
     {
       key: 'status',
-      label: 'Status',
+      label: t.status,
       type: 'select',
       width: '110px',
       options: [
-        { value: 'ACTIVE', label: 'Active' },
-        { value: 'ARCHIVED', label: 'Archived' },
+        { value: 'ACTIVE', label: t.active },
+        { value: 'ARCHIVED', label: t.archived },
       ],
       render: (val) => <Badge variant={val === 'ACTIVE' ? 'success' : 'secondary'}>{val}</Badge>,
     },
@@ -433,25 +587,30 @@ export default function LedgerPage() {
     return 'destructive';
   };
 
+  const allVisibleSelected =
+    journals.length > 0 && journals.every((j) => selectedJournalIds.has(j.id));
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      <ApexPageHeader
-        breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Accounting & Ledger' }]}
-        title="Double-Entry Accounting & Ledger"
-        subtitle="Manage chart of accounts, balanced journals with maker-checker approvals, financial statements, trial balance, and fiscal periods."
-        actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void seedStarterAccounts()}
-            disabled={seedBusy}
-            className="gap-1.5 text-xs"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-            {seedBusy ? 'Seeding…' : 'Seed Starter CoA'}
-          </Button>
-        }
-      />
+      <div className="print:hidden">
+        <ApexPageHeader
+          breadcrumbs={[{ label: t.home, href: '/' }, { label: t.accountingLedger }]}
+          title={t.ledgerPageTitle}
+          subtitle={t.ledgerPageSubtitle}
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void seedStarterAccounts()}
+              disabled={seedBusy}
+              className="gap-1.5 text-xs"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+              {seedBusy ? t.seeding : t.seedStarterCoA}
+            </Button>
+          }
+        />
+      </div>
 
       {loadError && (
         <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
@@ -459,13 +618,17 @@ export default function LedgerPage() {
         </div>
       )}
 
-      <div role="tablist" aria-label="Ledger workspaces" className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-xl select-none">
+      <div
+        role="tablist"
+        aria-label={t.accountingLedger}
+        className="print:hidden flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-2xl select-none"
+      >
         {(
           [
-            ['coa', 'Chart of Accounts'],
-            ['journals', 'Journals & Lines'],
-            ['reports', 'Reports'],
-            ['periods', 'Periods & Settings'],
+            ['coa', t.chartOfAccounts],
+            ['journals', t.journals],
+            ['reports', t.financialReports],
+            ['periods', t.periodsSettings],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -488,110 +651,75 @@ export default function LedgerPage() {
 
       <div id="ledger-workspace-panel" role="tabpanel">
         {activeTab === 'coa' && (
-          <div className="space-y-4">
-            <ApexInteractiveGrid
-              columns={coaColumns}
-              initialData={accounts}
-              title="Chart of Accounts"
-              subtitle={
-                loadingAccounts
-                  ? 'Loading accounts from the active company…'
-                  : 'Live accounts from the active company. Changes persist via authorized CSRF-protected ledger API calls.'
-              }
-              onSave={async ({ modified, added, deleted }) => {
-                const toPayload = (account: AccountRow) => ({
-                  code: account.code,
-                  name: account.name,
-                  accountType: account.type,
-                  normalBalance: account.normalBalance,
-                  allowPosting: account.allowPosting,
-                  isActive: account.status === 'ACTIVE',
+          <ApexInteractiveGrid
+            columns={coaColumns}
+            initialData={accounts}
+            storageKey="ledger-coa"
+            title={t.chartOfAccounts}
+            subtitle={loadingAccounts ? t.loading : t.selectAccountPrompt}
+            onSave={async ({ modified, added, deleted }) => {
+              const toPayload = (account: AccountRow) => ({
+                code: account.code,
+                name: account.name,
+                accountType: account.type,
+                normalBalance: account.normalBalance,
+                allowPosting: account.allowPosting,
+                isActive: account.status === 'ACTIVE',
+              });
+              for (const account of added) {
+                const result = await apiMutate('/api/ledger/accounts', {
+                  method: 'POST',
+                  body: JSON.stringify(toPayload(account)),
                 });
-                for (const account of added) {
-                  const result = await apiMutate('/api/ledger/accounts', {
-                    method: 'POST',
-                    body: JSON.stringify(toPayload(account)),
-                  });
-                  if (result.error) throw new Error(result.error);
-                }
-                for (const account of modified) {
-                  const result = await apiMutate(`/api/ledger/accounts/${account.id}`, {
-                    method: 'PATCH',
-                    body: JSON.stringify(toPayload(account)),
-                  });
-                  if (result.error) throw new Error(result.error);
-                }
-                for (const id of deleted) {
-                  const result = await apiMutate(`/api/ledger/accounts/${id}`, {
-                    method: 'DELETE',
-                  });
-                  if (result.error) throw new Error(result.error);
-                }
-                const refreshed = await apiFetch<
-                  Array<{
-                    id: string;
-                    code: string;
-                    name: string;
-                    accountType: AccountRow['type'];
-                    normalBalance: AccountRow['normalBalance'];
-                    allowPosting: boolean;
-                    isActive: boolean;
-                  }>
-                >('/api/ledger/accounts');
-                if (!refreshed.data) {
-                  throw new Error(refreshed.error ?? 'Changes were sent but the account list could not be refreshed.');
-                }
-                setAccounts(mapAccounts(refreshed.data));
-              }}
-            />
-          </div>
+                if (result.error) throw new Error(result.error);
+              }
+              for (const account of modified) {
+                const result = await apiMutate(`/api/ledger/accounts/${account.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify(toPayload(account)),
+                });
+                if (result.error) throw new Error(result.error);
+              }
+              for (const id of deleted) {
+                const result = await apiMutate(`/api/ledger/accounts/${id}`, {
+                  method: 'DELETE',
+                });
+                if (result.error) throw new Error(result.error);
+              }
+              const refreshed = await apiFetch<
+                Array<{
+                  id: string;
+                  code: string;
+                  name: string;
+                  accountType: AccountRow['type'];
+                  normalBalance: AccountRow['normalBalance'];
+                  allowPosting: boolean;
+                  isActive: boolean;
+                }>
+              >('/api/ledger/accounts');
+              if (!refreshed.data) {
+                throw new Error(refreshed.error ?? 'Failed to refresh accounts.');
+              }
+              setAccounts(mapAccounts(refreshed.data));
+            }}
+          />
         )}
 
         {activeTab === 'journals' && (
           <div className="space-y-6">
-            <ApexFormRegion
-              title="Create balanced journal draft"
-              subtitle={`Creates a live DRAFT using ${financeSettings.baseCurrency} with ${financeSettings.decimalPlaces} decimal places.`}
-            >
-              <form onSubmit={createJournal} className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="journal-entry-date" className="text-xs font-medium">Entry date</label>
-                  <Input id="journal-entry-date" type="date" value={journalDate} onChange={(e) => setJournalDate(e.target.value)} required />
-                </div>
-                <div>
-                  <label htmlFor="journal-description" className="text-xs font-medium">Description</label>
-                  <Input id="journal-description" value={journalDescription} onChange={(e) => setJournalDescription(e.target.value)} maxLength={400} required placeholder="Journal description" />
-                </div>
-                <div>
-                  <label htmlFor="journal-debit-account" className="text-xs font-medium">Debit account</label>
-                  <select id="journal-debit-account" className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={debitAccountId} onChange={(e) => setDebitAccountId(e.target.value)} required>
-                    <option value="">Select account</option>
-                    {accounts.filter((a) => a.allowPosting && a.status === 'ACTIVE').map((a) => (
-                      <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="journal-credit-account" className="text-xs font-medium">Credit account</label>
-                  <select id="journal-credit-account" className="w-full h-9 rounded-md border bg-background px-3 text-sm" value={creditAccountId} onChange={(e) => setCreditAccountId(e.target.value)} required>
-                    <option value="">Select account</option>
-                    {accounts.filter((a) => a.allowPosting && a.status === 'ACTIVE').map((a) => (
-                      <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="journal-amount" className="text-xs font-medium">Amount ({financeSettings.baseCurrency})</label>
-                  <Input id="journal-amount" type="number" min={1 / 10 ** financeSettings.decimalPlaces} step={1 / 10 ** financeSettings.decimalPlaces} value={journalAmount} onChange={(e) => setJournalAmount(e.target.value)} required />
-                </div>
-                <div className="flex items-end">
-                  <Button type="submit" disabled={journalBusy || accounts.filter((a) => a.allowPosting && a.status === 'ACTIVE').length < 2}>
-                    <Plus className="h-4 w-4 mr-1" />
-                    {journalBusy ? 'Saving…' : 'Create draft'}
-                  </Button>
-                </div>
-              </form>
-            </ApexFormRegion>
+            <JournalWorkbench
+              accounts={accounts}
+              branches={branches}
+              baseCurrency={financeSettings.baseCurrency}
+              decimalPlaces={financeSettings.decimalPlaces}
+              editingJournal={editingDraft}
+              onCancelEdit={() => setEditingDraft(null)}
+              onSaved={async () => {
+                setEditingDraft(null);
+                await loadJournals();
+              }}
+              storageKey="ledger-journal-workbench"
+            />
 
             {journalError && (
               <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
@@ -599,92 +727,209 @@ export default function LedgerPage() {
               </div>
             )}
 
+            {journalNotice && (
+              <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                {journalNotice}
+              </div>
+            )}
+
             <ApexFormRegion
-              title="Journal register"
-              subtitle={loadingJournals ? 'Loading journal entries…' : 'Live journal entries from the active company API'}
+              title={t.journalRegister}
+              subtitle={loadingJournals ? t.loading : `${journals.length} ${t.journals.toLowerCase()}`}
               actions={
-                <Button variant="outline" size="sm" onClick={() => void loadJournals()} disabled={loadingJournals} className="text-xs gap-1.5">
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingJournals ? 'animate-spin' : ''}`} />
-                  Refresh
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" onClick={exportJournalsCsv} disabled={journals.length === 0} className="h-8 text-xs gap-1.5">
+                    <Download className="h-3.5 w-3.5" />
+                    {t.exportCsv}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => void loadJournals()} disabled={loadingJournals} className="h-8 text-xs gap-1.5">
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingJournals ? 'animate-spin' : ''}`} />
+                    {t.refresh}
+                  </Button>
+                </div>
               }
             >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="journal-status-filter" className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Filter by workflow status
-                </label>
+              {/* Filters */}
+              <div className="mb-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <Input
+                  placeholder={t.search}
+                  value={journalSearch}
+                  onChange={(e) => setJournalSearch(e.target.value)}
+                  className="h-8 text-xs"
+                />
                 <select
-                  id="journal-status-filter"
+                  aria-label={t.status}
                   value={journalStatusFilter}
-                  onChange={(event) => setJournalStatusFilter(event.target.value)}
-                  className="h-9 min-w-44 rounded-md border border-slate-200 bg-background px-3 text-xs dark:border-slate-700"
+                  onChange={(e) => setJournalStatusFilter(e.target.value)}
+                  className="h-8 rounded-md border border-slate-200 bg-background px-2.5 text-xs dark:border-slate-700"
                 >
-                  <option value="">All statuses</option>
-                  <option value="DRAFT">Draft</option>
-                  <option value="SUBMITTED">Submitted</option>
-                  <option value="APPROVED">Approved</option>
-                  <option value="POSTED">Posted</option>
-                  <option value="REVERSED">Reversed</option>
+                  <option value="">{t.allStatuses}</option>
+                  <option value="DRAFT">{t.draft}</option>
+                  <option value="SUBMITTED">{t.submitted}</option>
+                  <option value="APPROVED">{t.approved}</option>
+                  <option value="POSTED">{t.posted}</option>
+                  <option value="REVERSED">{t.reversed}</option>
                 </select>
+                <Input
+                  type="date"
+                  aria-label={t.fromDate}
+                  value={journalFromDate}
+                  onChange={(e) => setJournalFromDate(e.target.value)}
+                  className="h-8 text-xs"
+                />
+                <Input
+                  type="date"
+                  aria-label={t.toDate}
+                  value={journalToDate}
+                  onChange={(e) => setJournalToDate(e.target.value)}
+                  className="h-8 text-xs"
+                />
               </div>
+
+              {/* Bulk action bar */}
+              {selectedJournalIds.size > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs dark:border-emerald-900 dark:bg-emerald-950/30">
+                  <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                    {selectedJournalIds.size} {t.selectedCount}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void handleBulkAction('submit')} className="h-7 text-xs gap-1">
+                      <Send className="h-3 w-3" /> {t.bulkSubmit}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void handleBulkAction('approve')} className="h-7 text-xs gap-1">
+                      <CheckCircle2 className="h-3 w-3" /> {t.bulkApprove}
+                    </Button>
+                    <Button size="sm" disabled={journalBusy} onClick={() => void handleBulkAction('post')} className="h-7 text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white">
+                      <CheckCircle2 className="h-3 w-3" /> {t.bulkPost}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setSelectedJournalIds(new Set())} className="h-7 text-xs">
+                      {t.clearSelection}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {loadingJournals ? (
-                <p className="text-sm text-muted-foreground" role="status">Loading…</p>
+                <p className="text-xs text-muted-foreground py-4" role="status">{t.loading}</p>
               ) : journals.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-4">No journal entries match this filter.</p>
+                <p className="text-xs text-muted-foreground py-6 text-center">{t.noJournalsFound}</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="border-b text-left">
-                        <th className="p-2">Journal</th>
-                        <th className="p-2">Date</th>
-                        <th className="p-2">Description</th>
-                        <th className="p-2">Status</th>
-                        <th className="p-2 text-right">Debit ({financeSettings.baseCurrency})</th>
-                        <th className="p-2">Actions</th>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-start">
+                        <th className="p-2 w-8 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all journals"
+                            checked={allVisibleSelected}
+                            onChange={(e) => {
+                              if (e.target.checked) setSelectedJournalIds(new Set(journals.map((j) => j.id)));
+                              else setSelectedJournalIds(new Set());
+                            }}
+                            className="rounded border-slate-300 text-emerald-600"
+                          />
+                        </th>
+                        <th className="p-2 text-start">{t.journals}</th>
+                        <th className="p-2 text-start">{t.journalEntryDate}</th>
+                        <th className="p-2 text-start">{t.journalDescription}</th>
+                        <th className="p-2 text-start">{t.status}</th>
+                        <th className="p-2 text-end">{t.debit}</th>
+                        <th className="p-2 text-start">{t.actions}</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {journals.map((j) => (
-                        <tr key={j.id} className="border-b align-top">
-                          <td className="p-2 font-mono">{j.journalNumber ?? 'Draft'}</td>
-                          <td className="p-2 whitespace-nowrap">{j.entryDate}</td>
-                          <td className="p-2 min-w-40">
-                            {j.description}
-                            <div className="text-slate-400">{j.lineCount} lines · {j.currencyCode}</div>
+                        <tr key={j.id} className="align-middle hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="p-2 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${j.journalNumber ?? j.description}`}
+                              checked={selectedJournalIds.has(j.id)}
+                              onChange={(e) => {
+                                setSelectedJournalIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(j.id);
+                                  else next.delete(j.id);
+                                  return next;
+                                });
+                              }}
+                              className="rounded border-slate-300 text-emerald-600"
+                            />
+                          </td>
+                          <td className="p-2 font-mono whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setDetailJournalId(j.id)}
+                              className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline"
+                            >
+                              {j.journalNumber ?? t.draft}
+                            </button>
+                          </td>
+                          <td className="p-2 whitespace-nowrap font-mono">{j.entryDate}</td>
+                          <td className="p-2 min-w-44">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">{j.description}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {j.lineCount} {t.linesCount} · {j.currencyCode}
+                              {j.reference ? ` · ${j.reference}` : ''}
+                            </div>
                           </td>
                           <td className="p-2">
-                            <Badge variant={j.status === 'POSTED' ? 'success' : j.status === 'SUBMITTED' ? 'warning' : 'secondary'}>
+                            <Badge
+                              variant={
+                                j.status === 'POSTED'
+                                  ? 'success'
+                                  : j.status === 'SUBMITTED'
+                                    ? 'warning'
+                                    : j.status === 'APPROVED'
+                                      ? 'info'
+                                      : j.status === 'REVERSED'
+                                        ? 'destructive'
+                                        : 'secondary'
+                              }
+                            >
                               {j.status}
                             </Badge>
                           </td>
-                          <td className="p-2 text-right font-mono">{formatMinor(j.totalDebitMinor, j.currencyCode)}</td>
+                          <td className="p-2 text-end font-mono tabular-nums whitespace-nowrap">
+                            {formatMinor(j.totalDebitMinor, j.currencyCode)}
+                          </td>
                           <td className="p-2">
                             <div className="flex flex-wrap gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setDetailJournalId(j.id)}
+                                className="h-7 text-[11px] gap-1"
+                              >
+                                <Eye className="h-3 w-3" />
+                                {t.viewDetails}
+                              </Button>
                               {j.status === 'DRAFT' && (
-                                <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void runJournalAction(j.id, 'submit')}>
-                                  Submit
-                                </Button>
-                              )}
-                              {j.status === 'SUBMITTED' && (
                                 <>
-                                  <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void runJournalAction(j.id, 'approve')}>
-                                    Approve
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={journalBusy}
+                                    onClick={() => void handleEditDraftById(j.id)}
+                                    className="h-7 text-[11px] gap-1"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    {t.edit}
                                   </Button>
-                                  <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void runJournalAction(j.id, 'reject')}>
-                                    Reject
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={journalBusy}
+                                    onClick={() => void handleDeleteDraft(j.id)}
+                                    className="h-7 text-[11px] text-rose-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
                                   </Button>
                                 </>
-                              )}
-                              {j.status === 'APPROVED' && (
-                                <Button size="sm" disabled={journalBusy} onClick={() => void runJournalAction(j.id, 'post')}>
-                                  Post
-                                </Button>
-                              )}
-                              {j.status === 'POSTED' && (
-                                <Button size="sm" variant="outline" disabled={journalBusy} onClick={() => void runJournalAction(j.id, 'reverse')}>
-                                  Reverse
-                                </Button>
                               )}
                             </div>
                           </td>
@@ -700,55 +945,126 @@ export default function LedgerPage() {
 
         {activeTab === 'reports' && (
           <div className="space-y-6">
+            {/* Report Filters Bar */}
+            <div className="print:hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-end justify-between gap-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">{t.period}</label>
+                  <select
+                    value={reportPeriodId}
+                    onChange={(e) => {
+                      setReportPeriodId(e.target.value);
+                      if (e.target.value) {
+                        setReportFromDate('');
+                        setReportToDate('');
+                      }
+                    }}
+                    className="h-8 min-w-44 rounded-md border border-slate-200 dark:border-slate-700 bg-background px-2.5 text-xs"
+                  >
+                    <option value="">{t.allPeriods}</option>
+                    {periods.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">{t.fromDate}</label>
+                  <Input
+                    type="date"
+                    value={reportFromDate}
+                    onChange={(e) => {
+                      setReportFromDate(e.target.value);
+                      setReportPeriodId('');
+                    }}
+                    className="h-8 w-36 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">{t.toDate}</label>
+                  <Input
+                    type="date"
+                    value={reportToDate}
+                    onChange={(e) => {
+                      setReportToDate(e.target.value);
+                      setReportPeriodId('');
+                    }}
+                    className="h-8 w-36 text-xs"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setReportPeriodId('');
+                    setReportFromDate('');
+                    setReportToDate('');
+                  }}
+                  className="h-8 text-xs"
+                >
+                  {t.reset}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={exportTrialBalanceCsv} disabled={!trialBalance} className="h-8 text-xs gap-1.5">
+                  <Download className="h-3.5 w-3.5" />
+                  {t.exportCsv}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => window.print()} className="h-8 text-xs gap-1.5">
+                  <Printer className="h-3.5 w-3.5" />
+                  {t.printPdf}
+                </Button>
+              </div>
+            </div>
+
             {reportError && (
               <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
                 {reportError}
               </div>
             )}
+
             {reportBusy ? (
-              <p className="text-sm text-muted-foreground">Loading posted ledger reports…</p>
+              <p className="text-xs text-muted-foreground">{t.loading}</p>
             ) : (
               <>
                 {report && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <ApexFormRegion title="Income Statement" subtitle="Revenue and expense totals calculated from posted ledger balances">
+                    <ApexFormRegion title={t.incomeStatement}>
                       <div className="space-y-2 text-xs">
                         <div className="flex justify-between border-b py-2">
-                          <span>Revenue</span>
+                          <span>{t.totalRevenue}</span>
                           <strong className="font-mono">{formatMinor(report.incomeStatement.totalRevenueMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
                         <div className="flex justify-between border-b py-2">
-                          <span>Expenses</span>
+                          <span>{t.totalExpenses}</span>
                           <strong className="font-mono">{formatMinor(report.incomeStatement.totalExpenseMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
-                        <div className="flex justify-between border-b py-2">
-                          <span>Net income</span>
+                        <div className="flex justify-between py-2 font-bold">
+                          <span>{t.netIncome}</span>
                           <strong className="font-mono">{formatMinor(report.incomeStatement.netIncomeMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
                       </div>
                     </ApexFormRegion>
-                    <ApexFormRegion title="Balance Sheet" subtitle="Computed from posted ledger balances">
+                    <ApexFormRegion title={t.balanceSheet}>
                       <div className="space-y-2 text-xs">
                         <div className="flex justify-between border-b py-2">
-                          <span>Total assets</span>
+                          <span>{t.totalAssets}</span>
                           <strong className="font-mono">{formatMinor(report.balanceSheet.totalAssetsMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
                         <div className="flex justify-between border-b py-2">
-                          <span>Total liabilities</span>
+                          <span>{t.totalLiabilities}</span>
                           <strong className="font-mono">{formatMinor(report.balanceSheet.totalLiabilitiesMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
                         <div className="flex justify-between border-b py-2">
-                          <span>Total equity</span>
+                          <span>{t.totalEquity}</span>
                           <strong className="font-mono">{formatMinor(report.balanceSheet.totalEquityMinor, report.currencyCode, report.decimalPlaces)}</strong>
                         </div>
-                        <div className="flex justify-between border-b py-2">
-                          <span>Liabilities + equity + current income</span>
-                          <strong className="font-mono">{formatMinor(report.balanceSheet.totalLiabilitiesAndEquityMinor, report.currencyCode, report.decimalPlaces)}</strong>
-                        </div>
                         <div className="flex justify-between py-2 font-bold">
-                          <span>Accounting equation</span>
+                          <span>{t.accountingEquation}</span>
                           <Badge variant={report.balanceSheet.balanced ? 'success' : 'destructive'}>
-                            {report.balanceSheet.balanced ? 'BALANCED' : 'OUT OF BALANCE'}
+                            {report.balanceSheet.balanced ? t.balancedBadge : t.outOfBalanceBadge}
                           </Badge>
                         </div>
                       </div>
@@ -758,44 +1074,53 @@ export default function LedgerPage() {
 
                 {trialBalance && (
                   <ApexFormRegion
-                    title="Trial Balance"
-                    subtitle="Aggregated posted debit and credit totals per account"
+                    title={t.trialBalance}
+                    subtitle={t.selectAccountPrompt}
                     actions={
                       <Badge variant={trialBalance.balanced ? 'success' : 'destructive'}>
-                        {trialBalance.balanced ? 'BALANCED' : 'OUT OF BALANCE'}
+                        {trialBalance.balanced ? t.balancedBadge : t.outOfBalanceBadge}
                       </Badge>
                     }
                   >
                     {trialBalance.accounts.length === 0 ? (
-                      <p className="text-xs text-slate-500">No posted ledger balances yet.</p>
+                      <p className="text-xs text-slate-500">{t.noMovements}</p>
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs">
                           <thead>
-                            <tr className="border-b text-left">
-                              <th className="p-2">Code</th>
-                              <th className="p-2">Account</th>
-                              <th className="p-2">Type</th>
-                              <th className="p-2 text-right">Debit</th>
-                              <th className="p-2 text-right">Credit</th>
+                            <tr className="border-b text-start">
+                              <th className="p-2 text-start">{t.accountCode}</th>
+                              <th className="p-2 text-start">{t.accountName}</th>
+                              <th className="p-2 text-start">{t.accountType}</th>
+                              <th className="p-2 text-end">{t.debit}</th>
+                              <th className="p-2 text-end">{t.credit}</th>
+                              <th className="p-2 text-end">{t.balance}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                             {trialBalance.accounts.map((row) => (
-                              <tr key={row.accountId}>
-                                <td className="p-2 font-mono">{row.code}</td>
-                                <td className="p-2">{row.name}</td>
+                              <tr
+                                key={row.accountId}
+                                onClick={() => setSelectedAccountId(row.accountId)}
+                                className={`cursor-pointer hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 ${
+                                  selectedAccountId === row.accountId ? 'bg-emerald-50/70 dark:bg-emerald-950/30' : ''
+                                }`}
+                              >
+                                <td className="p-2 font-mono text-emerald-700 dark:text-emerald-400 font-semibold">{row.code}</td>
+                                <td className="p-2 font-medium">{row.name}</td>
                                 <td className="p-2 text-slate-500">{row.accountType}</td>
-                                <td className="p-2 text-right font-mono">{formatMinor(row.debitMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
-                                <td className="p-2 text-right font-mono">{formatMinor(row.creditMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                                <td className="p-2 text-end font-mono tabular-nums">{formatMinor(row.debitMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                                <td className="p-2 text-end font-mono tabular-nums">{formatMinor(row.creditMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                                <td className="p-2 text-end font-mono tabular-nums font-semibold">{formatMinor(row.signedBalanceMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
                               </tr>
                             ))}
                           </tbody>
                           <tfoot>
                             <tr className="border-t-2 font-semibold">
-                              <td className="p-2" colSpan={3}>Totals</td>
-                              <td className="p-2 text-right font-mono">{formatMinor(trialBalance.totalDebitMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
-                              <td className="p-2 text-right font-mono">{formatMinor(trialBalance.totalCreditMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                              <td className="p-2" colSpan={3}>{t.totals}</td>
+                              <td className="p-2 text-end font-mono tabular-nums">{formatMinor(trialBalance.totalDebitMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                              <td className="p-2 text-end font-mono tabular-nums">{formatMinor(trialBalance.totalCreditMinor, trialBalance.currencyCode, trialBalance.decimalPlaces)}</td>
+                              <td className="p-2" />
                             </tr>
                           </tfoot>
                         </table>
@@ -803,6 +1128,108 @@ export default function LedgerPage() {
                     )}
                   </ApexFormRegion>
                 )}
+
+                {/* General Ledger Drilldown Panel */}
+                <ApexFormRegion
+                  title={t.generalLedgerDrilldown}
+                  subtitle={
+                    accountLedger
+                      ? `${accountLedger.account.code} — ${accountLedger.account.name} (${accountLedger.account.normalBalance})`
+                      : t.selectAccountPrompt
+                  }
+                  actions={
+                    <div className="print:hidden flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedAccountId}
+                        onChange={(e) => setSelectedAccountId(e.target.value)}
+                        className="h-8 min-w-52 rounded-md border border-slate-200 dark:border-slate-700 bg-background px-2.5 text-xs"
+                      >
+                        <option value="">{t.accountName}…</option>
+                        {accounts.filter((a) => a.allowPosting).map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.code} — {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      {accountLedger && (
+                        <Button type="button" size="sm" variant="outline" onClick={exportAccountLedgerCsv} className="h-8 text-xs gap-1.5">
+                          <Download className="h-3.5 w-3.5" />
+                          {t.exportCsv}
+                        </Button>
+                      )}
+                    </div>
+                  }
+                >
+                  {ledgerBusy ? (
+                    <p className="text-xs text-slate-500">{t.loading}</p>
+                  ) : !accountLedger ? (
+                    <div className="py-6 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
+                      <FileText className="h-6 w-6 text-slate-300 dark:text-slate-700" />
+                      <span>{t.selectAccountPrompt}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap gap-4 text-xs bg-slate-50 dark:bg-slate-800/40 rounded-lg px-4 py-2.5">
+                        <span>
+                          {t.openingBalance}:{' '}
+                          <strong className="font-mono">
+                            {formatMinor(accountLedger.openingBalanceMinor, accountLedger.currencyCode, accountLedger.decimalPlaces)}
+                          </strong>
+                        </span>
+                        <span>
+                          {t.closingBalance}:{' '}
+                          <strong className="font-mono">
+                            {formatMinor(accountLedger.closingBalanceMinor, accountLedger.currencyCode, accountLedger.decimalPlaces)}
+                          </strong>
+                        </span>
+                      </div>
+                      {accountLedger.movements.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-3">{t.noMovements}</p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs">
+                            <thead>
+                              <tr className="border-b text-start">
+                                <th className="p-2 text-start">{t.journalEntryDate}</th>
+                                <th className="p-2 text-start">{t.journals}</th>
+                                <th className="p-2 text-start">{t.journalDescription}</th>
+                                <th className="p-2 text-end">{t.debit}</th>
+                                <th className="p-2 text-end">{t.credit}</th>
+                                <th className="p-2 text-end">{t.runningBalance}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {accountLedger.movements.map((m) => (
+                                <tr key={m.lineId}>
+                                  <td className="p-2 font-mono whitespace-nowrap">{m.entryDate}</td>
+                                  <td className="p-2 font-mono whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailJournalId(m.journalEntryId)}
+                                      className="text-emerald-700 dark:text-emerald-400 hover:underline font-semibold"
+                                    >
+                                      {m.journalNumber ?? '—'}
+                                    </button>
+                                  </td>
+                                  <td className="p-2">{m.lineDescription || m.entryDescription}</td>
+                                  <td className="p-2 text-end font-mono tabular-nums">
+                                    {m.debitMinor > 0 ? formatMinor(m.debitMinor, accountLedger.currencyCode, accountLedger.decimalPlaces) : '—'}
+                                  </td>
+                                  <td className="p-2 text-end font-mono tabular-nums">
+                                    {m.creditMinor > 0 ? formatMinor(m.creditMinor, accountLedger.currencyCode, accountLedger.decimalPlaces) : '—'}
+                                  </td>
+                                  <td className="p-2 text-end font-mono tabular-nums font-semibold">
+                                    {formatMinor(m.runningBalanceMinor, accountLedger.currencyCode, accountLedger.decimalPlaces)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </ApexFormRegion>
               </>
             )}
           </div>
@@ -810,31 +1237,30 @@ export default function LedgerPage() {
 
         {activeTab === 'periods' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <ApexFormRegion title="Finance Settings" subtitle="Live company-wide currency and posting approval rules">
+            <ApexFormRegion title={t.financeSettings}>
               <form className="space-y-4" onSubmit={saveFinanceSettings}>
-                <ApexFormField label="Base Currency" required>
+                <ApexFormField label={t.baseCurrency} required>
                   <Input value={financeSettings.baseCurrency} maxLength={3} onChange={(e) => setFinanceSettings((v) => ({ ...v, baseCurrency: e.target.value.toUpperCase() }))} className="h-9 font-mono" required />
                 </ApexFormField>
-                <ApexFormField label="Minor Decimal Places">
+                <ApexFormField label={t.decimalPlaces}>
                   <Input type="number" min="0" max="4" value={financeSettings.decimalPlaces} onChange={(e) => setFinanceSettings((v) => ({ ...v, decimalPlaces: Number(e.target.value) }))} className="h-9 font-mono" />
                 </ApexFormField>
-                <ApexFormField label="Fiscal Year Start Month">
+                <ApexFormField label={t.fiscalYearStartMonth}>
                   <Input type="number" min="1" max="12" value={financeSettings.fiscalYearStartMonth} onChange={(e) => setFinanceSettings((v) => ({ ...v, fiscalYearStartMonth: Number(e.target.value) }))} className="h-9 font-mono" />
                 </ApexFormField>
                 <div className="flex items-center gap-2 pt-2">
                   <input type="checkbox" id="maker-checker" checked={financeSettings.requireJournalApproval} onChange={(e) => setFinanceSettings((v) => ({ ...v, requireJournalApproval: e.target.checked }))} className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
                   <label htmlFor="maker-checker" className="text-xs font-medium text-slate-700 dark:text-slate-300 select-none">
-                    Enforce Maker-Checker approval before posting journals
+                    {t.requireJournalApproval}
                   </label>
                 </div>
                 {settingsMessage && <p role="status" className="text-xs text-muted-foreground">{settingsMessage}</p>}
-                <Button type="submit" disabled={settingsBusy}>{settingsBusy ? 'Saving…' : 'Save Finance Settings'}</Button>
+                <Button type="submit" disabled={settingsBusy}>{settingsBusy ? t.saving : t.save}</Button>
               </form>
             </ApexFormRegion>
 
             <ApexFormRegion
-              title={`Fiscal Periods (FY ${fiscalYear})`}
-              subtitle={loadingPeriods ? 'Loading periods…' : 'Generate and govern monthly accounting periods'}
+              title={`${t.periodsSettings} (FY ${fiscalYear})`}
               actions={
                 <Button
                   size="sm"
@@ -844,7 +1270,7 @@ export default function LedgerPage() {
                   className="text-xs gap-1.5"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  {periodBusy === 'generate' ? 'Generating…' : `Generate FY ${fiscalYear}`}
+                  {periodBusy === 'generate' ? t.generating : `${t.generateFiscalYear} ${fiscalYear}`}
                 </Button>
               }
             >
@@ -853,7 +1279,7 @@ export default function LedgerPage() {
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {periods.length === 0 && !loadingPeriods ? (
                     <p className="py-4 text-xs text-slate-500">
-                      No fiscal periods found for FY {fiscalYear}. Click Generate FY {fiscalYear} to create 12 monthly periods.
+                      {t.generateFiscalYear} {fiscalYear}
                     </p>
                   ) : (
                     periods.map((p) => (
@@ -869,16 +1295,16 @@ export default function LedgerPage() {
                           <Badge variant={periodBadgeVariant(p.status)}>{p.status}</Badge>
                           {p.status === 'OPEN' && (
                             <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={periodBusy !== null} onClick={() => void runPeriodAction(p.id, 'close')}>
-                              Close
+                              {t.close}
                             </Button>
                           )}
                           {p.status === 'CLOSED' && (
                             <>
                               <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={periodBusy !== null} onClick={() => void runPeriodAction(p.id, 'reopen')}>
-                                Reopen
+                                {t.reopen}
                               </Button>
                               <Button size="sm" variant="destructive" className="h-7 text-[11px]" disabled={periodBusy !== null} onClick={() => void runPeriodAction(p.id, 'lock')}>
-                                Lock
+                                {t.lock}
                               </Button>
                             </>
                           )}
@@ -892,6 +1318,22 @@ export default function LedgerPage() {
           </div>
         )}
       </div>
+
+      <JournalDetailDrawer
+        journalId={detailJournalId}
+        decimalPlaces={financeSettings.decimalPlaces}
+        onClose={() => setDetailJournalId(null)}
+        onEditDraft={(journal) => {
+          setEditingDraft(journal);
+          setActiveTab('journals');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onActionCompleted={async () => {
+          await loadJournals();
+          if (activeTab === 'reports') await loadReports();
+        }}
+        onOpenAccountLedger={openAccountDrilldown}
+      />
     </div>
   );
 }

@@ -347,4 +347,76 @@ describe('LedgerService (Drizzle + SQLite integration)', () => {
     const unrestrictedTb = await ledger.getTrialBalance(checker);
     expect(unrestrictedTb.totalDebitMinor).toBe(130000);
   });
+
+  it('supports journal audit trail, bulk actions with SoD enforcement, monthly trends, and period-filtered account ledger', async () => {
+    const periods = await finance.generateFiscalYearPeriods(maker, 2026);
+    await ledger.seedStarterAccounts(maker);
+    const accounts = await ledger.listAccounts(maker);
+    const byCode = new Map<string, any>(accounts.map((a: any) => [a.code, a]));
+    const cash = byCode.get('1110');
+    const revenue = byCode.get('4100');
+    const expense = byCode.get('5100');
+
+    const j1 = await ledger.createJournal(maker, {
+      entryDate: '2026-03-10',
+      description: 'March consulting revenue',
+      lines: [
+        { accountId: cash.id, debitMinor: 120000 },
+        { accountId: revenue.id, creditMinor: 120000 },
+      ],
+    });
+    const j2 = await ledger.createJournal(maker, {
+      entryDate: '2026-03-15',
+      description: 'March office expenses',
+      lines: [
+        { accountId: expense.id, debitMinor: 35000 },
+        { accountId: cash.id, creditMinor: 35000 },
+      ],
+    });
+
+    // Bulk submit by maker
+    const submitRes = await ledger.bulkJournalAction(maker, 'submit', [j1.id, j2.id]);
+    expect(submitRes.succeeded).toHaveLength(2);
+    expect(submitRes.failed).toHaveLength(0);
+
+    // Self-approval fails via SoD inside bulk action
+    const selfApprove = await ledger.bulkJournalAction(maker, 'approve', [j1.id, j2.id]);
+    expect(selfApprove.succeeded).toHaveLength(0);
+    expect(selfApprove.failed).toHaveLength(2);
+
+    // Checker approves and posts both in bulk
+    const approveRes = await ledger.bulkJournalAction(checker, 'approve', [j1.id, j2.id]);
+    expect(approveRes.succeeded).toHaveLength(2);
+    const postRes = await ledger.bulkJournalAction(checker, 'post', [j1.id, j2.id]);
+    expect(postRes.succeeded).toHaveLength(2);
+
+    // Audit trail contains create, submit, approve, and post events with actor usernames
+    const trail = await ledger.getJournalAuditEvents(maker, j1.id);
+    expect(trail.map((e: any) => e.action)).toEqual([
+      'ledger.journal.created',
+      'ledger.journal.submitted',
+      'ledger.journal.approved',
+      'ledger.journal.posted',
+    ]);
+    expect(trail[0].actorUsername).toBe('maker');
+    expect(trail[2].actorUsername).toBe('checker');
+
+    // Monthly trends bucket revenue and expense into March (month index 2)
+    const trends = await ledger.getMonthlyTrends(maker, { year: 2026 });
+    expect(trends.months).toHaveLength(12);
+    expect(trends.months[2]).toMatchObject({
+      month: '2026-03',
+      revenueMinor: 120000,
+      expenseMinor: 35000,
+      netIncomeMinor: 85000,
+    });
+    expect(trends.months[0].revenueMinor).toBe(0);
+
+    // Period-filtered Account Ledger for Cash in March 2026
+    const marchPeriod = periods.find((p: any) => p.startDate === '2026-03-01');
+    const cashLedger = await ledger.getAccountLedger(maker, cash.id, { periodId: marchPeriod.id });
+    expect(cashLedger.filters.periodCode).toBe(marchPeriod.code);
+    expect(cashLedger.movements).toHaveLength(2);
+    expect(cashLedger.closingBalanceMinor).toBe(85000);
+  });
 });

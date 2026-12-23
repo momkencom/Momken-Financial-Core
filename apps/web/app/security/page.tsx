@@ -16,6 +16,7 @@ import {
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { ApexFormRegion, ApexFormField } from '@/components/apex/ApexForm';
 import { useAuth } from '@/components/apex/AuthProvider';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -75,6 +76,7 @@ interface LicenseHistoryRow {
 
 export default function SecurityPage() {
   const { session, refreshAuth } = useAuth();
+  const { t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -347,13 +349,13 @@ export default function SecurityPage() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <ApexPageHeader
-        breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Security & MFA' }]}
-        title="Security, MFA Policies & Local Licensing"
-        subtitle="Manage TOTP multi-factor authentication, active sessions, account password, company MFA enforcement, and Ed25519 local licenses."
+        breadcrumbs={[{ label: t.home, href: '/' }, { label: t.securityMfa }]}
+        title={t.securityTitle}
+        subtitle={t.securitySubtitle}
         actions={
           <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading} className="gap-1.5 text-xs">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t.refresh}
           </Button>
         }
       />

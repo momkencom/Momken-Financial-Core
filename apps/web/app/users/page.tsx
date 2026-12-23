@@ -17,6 +17,7 @@ import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { ApexFormRegion, ApexFormField } from '@/components/apex/ApexForm';
 import { ApexPasswordDialog } from '@/components/apex/ApexPasswordDialog';
 import { useAuth } from '@/components/apex/AuthProvider';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -63,6 +64,7 @@ interface BranchItem {
 
 export default function UsersPage() {
   const { session } = useAuth();
+  const { t } = useI18n();
   const [tab, setTab] = useState<'members' | 'roles'>('members');
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
@@ -345,13 +347,13 @@ export default function UsersPage() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <ApexPageHeader
-        breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Users & Roles' }]}
-        title="Users, RBAC Matrix & Branch ABAC Scoping"
-        subtitle="Live company memberships, one-time invitations, custom role definitions, permission matrices, and branch boundaries."
+        breadcrumbs={[{ label: t.home, href: '/' }, { label: t.usersRoles }]}
+        title={t.usersTitle}
+        subtitle={t.usersSubtitle}
         actions={
           <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading} className="gap-1.5 text-xs">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t.refresh}
           </Button>
         }
       />
@@ -500,15 +502,15 @@ export default function UsersPage() {
             subtitle="Active and pending user accounts assigned to the current company"
           >
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-xs">
+              <table className="w-full min-w-[780px] text-start text-xs">
                 <thead className="border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="py-2.5 px-3">Username</th>
                     <th className="py-2.5 px-3">Roles</th>
                     <th className="py-2.5 px-3">Branch Scope</th>
                     <th className="py-2.5 px-3">MFA</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3 text-right">Actions</th>
+                    <th className="py-2.5 px-3">{t.status}</th>
+                    <th className="py-2.5 px-3 text-end">{t.actions}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -551,7 +553,7 @@ export default function UsersPage() {
                             {!m.user.isActive ? 'Pending Activation' : m.isActive ? 'Active' : 'Inactive'}
                           </Badge>
                         </td>
-                        <td className="py-3 px-3 text-right">
+                        <td className="py-3 px-3 text-end">
                           <div className="inline-flex items-center gap-1.5">
                             {!isSelf && (
                               <Button
@@ -724,7 +726,7 @@ export default function UsersPage() {
                   key={r.id}
                   type="button"
                   onClick={() => openRoleEditor(r)}
-                  className={`w-full text-left p-3 rounded-lg border text-xs transition-colors ${
+                  className={`w-full text-start p-3 rounded-lg border text-xs transition-colors ${
                     selectedRoleId === r.id
                       ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
                       : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'

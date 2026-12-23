@@ -150,6 +150,92 @@ describe('AuthService (Drizzle + SQLite integration)', () => {
     expect(() => service.assertCsrf('cookie-token', 'different-token')).toThrow(ForbiddenException);
   });
 
+  it('validates CSRF Origin against x-forwarded-host and host while rejecting cross-origin or malformed origins', () => {
+    const token = service.createCsrfToken();
+    const cookie = `${service.cookieNames().csrf}=${token}`;
+
+    // Proxied Cloud Run request where internal Host differs from public x-forwarded-host
+    expect(() =>
+      service.assertCsrfRequest(
+        {
+          headers: {
+            host: '127.0.0.1:3001',
+            'x-forwarded-host': 'ais-dev-example.europe-west2.run.app, internal-proxy:3000',
+            origin: 'https://ais-dev-example.europe-west2.run.app',
+            cookie,
+          },
+        },
+        token,
+      ),
+    ).not.toThrow();
+
+    // Case-insensitive hostname and default HTTPS port normalization
+    expect(() =>
+      service.assertCsrfRequest(
+        {
+          headers: {
+            host: 'AIS-DEV-EXAMPLE.EUROPE-WEST2.RUN.APP:443',
+            origin: 'https://ais-dev-example.europe-west2.run.app',
+            cookie,
+          },
+        },
+        token,
+      ),
+    ).not.toThrow();
+
+    // Rejects cross-origin requests even with a valid double-submit token
+    expect(() =>
+      service.assertCsrfRequest(
+        {
+          headers: {
+            host: 'ais-dev-example.europe-west2.run.app',
+            origin: 'https://evil.example',
+            cookie,
+          },
+        },
+        token,
+      ),
+    ).toThrow('CSRF origin validation failed.');
+
+    // Rejects non-default port mismatch
+    expect(() =>
+      service.assertCsrfRequest(
+        {
+          headers: {
+            host: 'ais-dev-example.europe-west2.run.app:8443',
+            origin: 'https://ais-dev-example.europe-west2.run.app',
+            cookie,
+          },
+        },
+        token,
+      ),
+    ).toThrow('CSRF origin validation failed.');
+
+    // Rejects malformed or opaque origins and missing/injected host headers
+    for (const headers of [
+      { host: 'ais-dev-example.europe-west2.run.app', origin: 'null', cookie },
+      { host: 'ais-dev-example.europe-west2.run.app', origin: 'javascript:alert(1)', cookie },
+      { origin: 'https://ais-dev-example.europe-west2.run.app', cookie },
+      { host: 'ais-dev-example.europe-west2.run.app@evil.example', origin: 'https://evil.example', cookie },
+    ]) {
+      expect(() => service.assertCsrfRequest({ headers }, token)).toThrow('CSRF origin validation failed.');
+    }
+
+    // Still enforces double-submit cookie/header token match when origin matches
+    expect(() =>
+      service.assertCsrfRequest(
+        {
+          headers: {
+            host: 'ais-dev-example.europe-west2.run.app',
+            origin: 'https://ais-dev-example.europe-west2.run.app',
+            cookie,
+          },
+        },
+        'wrong-token-value-that-does-not-match-cookie',
+      ),
+    ).toThrow('CSRF validation failed.');
+  });
+
   it('rotates session token, extends expiresAt, rejects prior cookie replay, and records audit event', async () => {
     process.env.MFC_SESSION_IDLE_SECONDS = '120';
     try {

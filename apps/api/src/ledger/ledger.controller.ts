@@ -131,6 +131,21 @@ class ReportQueryDto {
   @IsOptional() @IsUUID() legalEntityId?: string;
 }
 
+class BulkJournalActionDto {
+  @IsIn(['submit', 'approve', 'post']) action!: 'submit' | 'approve' | 'post';
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  journalIds!: string[];
+}
+
+class MonthlyTrendsQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(2000) @Max(2100) year?: number;
+  @IsOptional() @IsUUID() branchId?: string;
+  @IsOptional() @IsUUID() legalEntityId?: string;
+}
+
 @ApiTags('Ledger & Reports')
 @ApiCookieAuth('__Host-MFC.Auth')
 @Controller('ledger')
@@ -201,6 +216,20 @@ export class LedgerController {
   @ApiOperation({ summary: 'List and filter journal entries in the active company' })
   listJournals(@Req() req: any, @Query() query: JournalListQueryDto) {
     return this.ledger.listJournals(req.auth as AuthenticatedSession, query);
+  }
+
+  @Post('journals/bulk-action')
+  @ApiHeader({ name: 'x-mfc-csrf', required: true })
+  @ApiOperation({ summary: 'Submit, approve, or post multiple journal entries independently' })
+  bulkJournalAction(@Req() req: any, @Headers('x-mfc-csrf') csrf: string, @Body() body: BulkJournalActionDto) {
+    this.auth.assertCsrfRequest(req, csrf);
+    return this.ledger.bulkJournalAction(req.auth as AuthenticatedSession, body.action, body.journalIds);
+  }
+
+  @Get('journals/:id/audit-events')
+  @ApiOperation({ summary: 'List audit trail events recorded for a single journal entry' })
+  getJournalAuditEvents(@Req() req: any, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.ledger.getJournalAuditEvents(req.auth as AuthenticatedSession, id);
   }
 
   @Get('journals/:id')
@@ -325,5 +354,11 @@ export class LedgerController {
   @ApiOperation({ summary: 'Generate Income Statement (P&L) and Balance Sheet summaries from posted entries' })
   financialStatements(@Req() req: any, @Query() query: ReportQueryDto) {
     return this.ledger.getFinancialStatements(req.auth as AuthenticatedSession, query);
+  }
+
+  @Get('reports/monthly-trends')
+  @ApiOperation({ summary: 'Generate monthly revenue, expense, and net income trends for a fiscal year' })
+  monthlyTrends(@Req() req: any, @Query() query: MonthlyTrendsQueryDto) {
+    return this.ledger.getMonthlyTrends(req.auth as AuthenticatedSession, query);
   }
 }

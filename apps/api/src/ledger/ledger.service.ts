@@ -501,6 +501,105 @@ export class LedgerService {
     });
   }
 
+  async getJournalAuditEvents(actor: AuthenticatedSession, journalId: string) {
+    return this.database.withTenantScope(actor, async (tx) => {
+      await requireAnyPermission(tx, this.t, actor, ['ledger.journals.read', 'ledger.reports.read']);
+      const scope = await this.resolveActorBranchScope(tx, actor);
+      const full = await this.loadFullJournal(tx, actor, journalId);
+      this.assertLoadedJournalBranchAccess(scope, full);
+
+      const events = await tx
+        .select({
+          id: this.t.auditEvents.id,
+          action: this.t.auditEvents.action,
+          actorUserId: this.t.auditEvents.actorUserId,
+          metadata: this.t.auditEvents.metadata,
+          eventHash: this.t.auditEvents.eventHash,
+          createdAt: this.t.auditEvents.createdAt,
+        })
+        .from(this.t.auditEvents)
+        .where(
+          and(
+            eq(this.t.auditEvents.installationId, actor.installationId),
+            eq(this.t.auditEvents.companyId, actor.companyId),
+          ),
+        )
+        .orderBy(asc(this.t.auditEvents.createdAt));
+
+      const related = events.filter((ev: any) => {
+        if (!ev.action?.startsWith('ledger.journal.')) return false;
+        const meta = typeof ev.metadata === 'string' ? (() => { try { return JSON.parse(ev.metadata); } catch { return {}; } })() : (ev.metadata ?? {});
+        return (
+          meta.journalId === journalId ||
+          meta.originalJournalId === journalId ||
+          meta.reversalJournalId === journalId
+        );
+      });
+
+      const actorIds = Array.from(new Set(related.map((e: any) => e.actorUserId).filter(Boolean))) as string[];
+      let userMap = new Map<string, string>();
+      if (actorIds.length > 0) {
+        const users = await tx
+          .select({ id: this.t.users.id, username: this.t.users.username })
+          .from(this.t.users)
+          .where(
+            and(
+              eq(this.t.users.installationId, actor.installationId),
+              inArray(this.t.users.id, actorIds),
+            ),
+          );
+        userMap = new Map<string, string>(users.map((u: any) => [u.id, u.username]));
+      }
+
+      return related.map((ev: any) => {
+        const meta = typeof ev.metadata === 'string' ? (() => { try { return JSON.parse(ev.metadata); } catch { return {}; } })() : (ev.metadata ?? {});
+        return {
+          id: ev.id,
+          action: ev.action,
+          actorUserId: ev.actorUserId,
+          actorUsername: ev.actorUserId ? (userMap.get(ev.actorUserId) ?? null) : null,
+          metadata: meta,
+          eventHash: ev.eventHash ?? null,
+          createdAt: ev.createdAt instanceof Date ? ev.createdAt.toISOString() : String(ev.createdAt),
+        };
+      });
+    });
+  }
+
+  async bulkJournalAction(
+    actor: AuthenticatedSession,
+    action: 'submit' | 'approve' | 'post',
+    journalIds: string[],
+  ) {
+    const uniqueIds = Array.from(new Set(journalIds)).slice(0, 50);
+    const succeeded: Array<{ id: string; status: string; journalNumber: string | null }> = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    for (const id of uniqueIds) {
+      try {
+        const updated =
+          action === 'submit'
+            ? await this.submitJournal(actor, id)
+            : action === 'approve'
+              ? await this.approveJournal(actor, id)
+              : await this.postJournal(actor, id);
+        succeeded.push({
+          id: updated.id,
+          status: updated.status,
+          journalNumber: updated.journalNumber ?? null,
+        });
+      } catch (err: any) {
+        const rawMessage = err?.response?.message ?? err?.message ?? 'Action failed.';
+        failed.push({
+          id,
+          error: Array.isArray(rawMessage) ? rawMessage.join('; ') : String(rawMessage),
+        });
+      }
+    }
+
+    return { action, succeeded, failed };
+  }
+
   async createJournal(actor: AuthenticatedSession, input: CreateJournalInput) {
     if (!isIsoDateString(input.entryDate)) {
       throw new BadRequestException('entryDate must be a valid YYYY-MM-DD date.');
@@ -1157,7 +1256,7 @@ export class LedgerService {
   async getAccountLedger(
     actor: AuthenticatedSession,
     accountId: string,
-    filters: { fromDate?: string; toDate?: string; branchId?: string } = {},
+    filters: { fromDate?: string; toDate?: string; periodId?: string; branchId?: string; legalEntityId?: string } = {},
   ) {
     if (filters.fromDate && !isIsoDateString(filters.fromDate)) {
       throw new BadRequestException('fromDate must be YYYY-MM-DD.');
@@ -1175,6 +1274,26 @@ export class LedgerService {
       const settings = await this.finance.ensureSettingsRow(tx, actor);
       const account = await this.assertAccountInCompany(tx, actor, accountId, 'Account');
 
+      let periodRange: { startDate: string; endDate: string; code: string } | null = null;
+      if (filters.periodId) {
+        const [p] = await tx
+          .select()
+          .from(this.t.accountingPeriods)
+          .where(
+            and(
+              eq(this.t.accountingPeriods.id, filters.periodId),
+              eq(this.t.accountingPeriods.installationId, actor.installationId),
+              eq(this.t.accountingPeriods.companyId, actor.companyId),
+            ),
+          )
+          .limit(1);
+        if (!p) throw new NotFoundException('Accounting period not found.');
+        periodRange = { startDate: p.startDate, endDate: p.endDate, code: p.code };
+      }
+
+      const effectiveFrom = filters.fromDate ?? periodRange?.startDate ?? null;
+      const effectiveTo = filters.toDate ?? periodRange?.endDate ?? null;
+
       const rows = await tx
         .select({
           lineId: this.t.journalLines.id,
@@ -1190,6 +1309,8 @@ export class LedgerService {
           lineNumber: this.t.journalLines.lineNumber,
           lineBranchId: this.t.journalLines.branchId,
           entryBranchId: this.t.journalEntries.branchId,
+          lineLegalEntityId: this.t.journalLines.legalEntityId,
+          entryLegalEntityId: this.t.journalEntries.legalEntityId,
         })
         .from(this.t.journalLines)
         .innerJoin(
@@ -1216,20 +1337,22 @@ export class LedgerService {
 
       for (const row of rows) {
         const effectiveBranch = row.lineBranchId ?? row.entryBranchId;
+        const effectiveEntity = row.lineLegalEntityId ?? row.entryLegalEntityId;
         if (scope.mode === 'RESTRICTED' && (!effectiveBranch || !scope.allowedBranchIds.has(effectiveBranch))) continue;
         if (filters.branchId && effectiveBranch !== filters.branchId) continue;
+        if (filters.legalEntityId && effectiveEntity !== filters.legalEntityId) continue;
 
         const delta =
           account.normalBalance === 'DEBIT'
             ? Number(row.debitMinor) - Number(row.creditMinor)
             : Number(row.creditMinor) - Number(row.debitMinor);
 
-        if (filters.fromDate && row.entryDate < filters.fromDate) {
+        if (effectiveFrom && row.entryDate < effectiveFrom) {
           openingBalanceMinor += delta;
           runningBalanceMinor += delta;
           continue;
         }
-        if (filters.toDate && row.entryDate > filters.toDate) continue;
+        if (effectiveTo && row.entryDate > effectiveTo) continue;
 
         runningBalanceMinor += delta;
         movements.push({
@@ -1241,10 +1364,110 @@ export class LedgerService {
       return {
         currencyCode: settings.baseCurrency,
         decimalPlaces: settings.decimalPlaces,
+        filters: {
+          fromDate: effectiveFrom,
+          toDate: effectiveTo,
+          periodCode: periodRange?.code ?? null,
+        },
         account,
         openingBalanceMinor,
         closingBalanceMinor: runningBalanceMinor,
         movements,
+      };
+    });
+  }
+
+  async getMonthlyTrends(
+    actor: AuthenticatedSession,
+    filters: { year?: number; branchId?: string; legalEntityId?: string } = {},
+  ) {
+    const year =
+      Number.isInteger(filters.year) && (filters.year as number) >= 2000 && (filters.year as number) <= 2100
+        ? (filters.year as number)
+        : new Date().getFullYear();
+
+    return this.database.withTenantScope(actor, async (tx) => {
+      await requireAnyPermission(tx, this.t, actor, ['ledger.reports.read']);
+      const scope = await this.resolveActorBranchScope(tx, actor);
+      if (scope.mode === 'RESTRICTED' && filters.branchId && !scope.allowedBranchIds.has(filters.branchId)) {
+        throw new ForbiddenException('You are not authorized to view trends for this branch.');
+      }
+      const settings = await this.finance.ensureSettingsRow(tx, actor);
+
+      const rows = await tx
+        .select({
+          accountType: this.t.ledgerAccounts.accountType,
+          normalBalance: this.t.ledgerAccounts.normalBalance,
+          debitMinor: this.t.journalLines.debitMinor,
+          creditMinor: this.t.journalLines.creditMinor,
+          entryDate: this.t.journalEntries.entryDate,
+          lineBranchId: this.t.journalLines.branchId,
+          entryBranchId: this.t.journalEntries.branchId,
+          lineLegalEntityId: this.t.journalLines.legalEntityId,
+          entryLegalEntityId: this.t.journalEntries.legalEntityId,
+        })
+        .from(this.t.journalLines)
+        .innerJoin(
+          this.t.journalEntries,
+          and(
+            eq(this.t.journalEntries.id, this.t.journalLines.journalEntryId),
+            eq(this.t.journalEntries.installationId, this.t.journalLines.installationId),
+            eq(this.t.journalEntries.companyId, this.t.journalLines.companyId),
+          ),
+        )
+        .innerJoin(
+          this.t.ledgerAccounts,
+          and(
+            eq(this.t.ledgerAccounts.id, this.t.journalLines.accountId),
+            eq(this.t.ledgerAccounts.installationId, this.t.journalLines.installationId),
+            eq(this.t.ledgerAccounts.companyId, this.t.journalLines.companyId),
+          ),
+        )
+        .where(
+          and(
+            eq(this.t.journalEntries.installationId, actor.installationId),
+            eq(this.t.journalEntries.companyId, actor.companyId),
+            inArray(this.t.journalEntries.status, ['POSTED', 'REVERSED']),
+            inArray(this.t.ledgerAccounts.accountType, ['REVENUE', 'EXPENSE']),
+          ),
+        );
+
+      const yearPrefix = `${year}-`;
+      const labels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const buckets = labels.map((label, idx) => ({
+        month: `${year}-${String(idx + 1).padStart(2, '0')}`,
+        label,
+        revenueMinor: 0,
+        expenseMinor: 0,
+        netIncomeMinor: 0,
+      }));
+
+      for (const row of rows) {
+        if (!row.entryDate?.startsWith(yearPrefix)) continue;
+        const effectiveBranch = row.lineBranchId ?? row.entryBranchId;
+        const effectiveEntity = row.lineLegalEntityId ?? row.entryLegalEntityId;
+        if (scope.mode === 'RESTRICTED' && (!effectiveBranch || !scope.allowedBranchIds.has(effectiveBranch))) continue;
+        if (filters.branchId && effectiveBranch !== filters.branchId) continue;
+        if (filters.legalEntityId && effectiveEntity !== filters.legalEntityId) continue;
+
+        const monthNum = Number(row.entryDate.slice(5, 7));
+        if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) continue;
+        const bucket = buckets[monthNum - 1];
+        const signed =
+          row.normalBalance === 'DEBIT'
+            ? Number(row.debitMinor) - Number(row.creditMinor)
+            : Number(row.creditMinor) - Number(row.debitMinor);
+
+        if (row.accountType === 'REVENUE') bucket.revenueMinor += signed;
+        if (row.accountType === 'EXPENSE') bucket.expenseMinor += signed;
+        bucket.netIncomeMinor = bucket.revenueMinor - bucket.expenseMinor;
+      }
+
+      return {
+        year,
+        currencyCode: settings.baseCurrency,
+        decimalPlaces: settings.decimalPlaces,
+        months: buckets,
       };
     });
   }

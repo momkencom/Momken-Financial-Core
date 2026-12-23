@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { ApexSessionWarning } from './ApexSessionWarning';
 import { AuthProvider, useAuth } from './AuthProvider';
 import { AuthGate } from './AuthGate';
+import { I18nProvider } from './I18nProvider';
 import { translations, Language } from '@/lib/i18n';
 
 export interface ApexLayoutProps {
@@ -73,23 +74,25 @@ export function ApexLayout({ children }: ApexLayoutProps) {
   };
 
   return (
-    <AuthProvider>
-      <AuthGate
-        lang={lang}
-        onToggleLanguage={toggleLanguage}
-        isDark={isDark}
-        onToggleTheme={toggleTheme}
-      >
-        <WorkspaceShell
+    <I18nProvider lang={lang} onChangeLang={toggleLanguage}>
+      <AuthProvider>
+        <AuthGate
           lang={lang}
           onToggleLanguage={toggleLanguage}
           isDark={isDark}
           onToggleTheme={toggleTheme}
         >
-          {children}
-        </WorkspaceShell>
-      </AuthGate>
-    </AuthProvider>
+          <WorkspaceShell
+            lang={lang}
+            onToggleLanguage={toggleLanguage}
+            isDark={isDark}
+            onToggleTheme={toggleTheme}
+          >
+            {children}
+          </WorkspaceShell>
+        </AuthGate>
+      </AuthProvider>
+    </I18nProvider>
   );
 }
 

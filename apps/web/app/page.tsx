@@ -19,6 +19,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
+import { MonthlyTrendPoint, RevenueExpenseChart } from '@/components/apex/RevenueExpenseChart';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { apiFetch } from '@/lib/api';
 
 type Account = {
@@ -166,11 +168,31 @@ function MetricCard({
 }
 
 export default function DashboardPage() {
+  const { t } = useI18n();
   const [data, setData] = useState<DashboardData>(emptyData);
+  const [trendYear, setTrendYear] = useState(() => new Date().getFullYear());
+  const [trends, setTrends] = useState<MonthlyTrendPoint[]>([]);
+  const [trendsLoading, setTrendsLoading] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadTrends = async () => {
+      setTrendsLoading(true);
+      const res = await apiFetch<{ months: MonthlyTrendPoint[] }>(
+        `/api/ledger/reports/monthly-trends?year=${trendYear}`,
+      );
+      if (!active) return;
+      if (res.data?.months) setTrends(res.data.months);
+      else setTrends([]);
+      setTrendsLoading(false);
+    };
+    void loadTrends();
+    return () => { active = false; };
+  }, [trendYear, refreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -237,19 +259,19 @@ export default function DashboardPage() {
   return (
     <main className="mx-auto w-full max-w-7xl space-y-6">
       <ApexPageHeader
-        breadcrumbs={[{ label: 'Home' }, { label: 'Operations' }]}
-        title="Financial operations"
-        subtitle="A live view of your ledger, approval workload, financial position, and period controls."
+        breadcrumbs={[{ label: t.home }, { label: t.overview }]}
+        title={t.dashboardTitle}
+        subtitle={t.dashboardSubtitle}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading} className="gap-2">
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-              Refresh
+              {t.refresh}
             </Button>
-            <Link href="/ledger?tab=journals">
-              <Button size="sm" className="gap-2">
+            <Link href="/interactive-grid">
+              <Button size="sm" className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                New journal
+                {t.openWorkbench}
               </Button>
             </Link>
           </div>
@@ -294,23 +316,32 @@ export default function DashboardPage() {
           </Link>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard label="Revenue" value={data.statements ? formatMinor(data.statements.incomeStatement.totalRevenueMinor, currency, decimalPlaces) : '—'} detail="Posted income statement" icon={ArrowUpRight} loading={loading && !data.statements} />
-          <MetricCard label="Expenses" value={data.statements ? formatMinor(data.statements.incomeStatement.totalExpenseMinor, currency, decimalPlaces) : '—'} detail="Posted income statement" icon={ArrowDownRight} loading={loading && !data.statements} />
-          <MetricCard label="Net income" value={data.statements ? formatMinor(data.statements.incomeStatement.netIncomeMinor, currency, decimalPlaces) : '—'} detail="Revenue less expenses" icon={Wallet} loading={loading && !data.statements} />
-          <MetricCard label="Total assets" value={data.statements ? formatMinor(data.statements.balanceSheet.totalAssetsMinor, currency, decimalPlaces) : '—'} detail={data.statements ? (data.statements.balanceSheet.balanced ? 'Balance sheet equation balanced' : 'Balance sheet needs review') : 'Posted balance sheet'} icon={FileBarChart} loading={loading && !data.statements} />
+          <MetricCard label={t.totalRevenue} value={data.statements ? formatMinor(data.statements.incomeStatement.totalRevenueMinor, currency, decimalPlaces) : '—'} detail={t.incomeStatement} icon={ArrowUpRight} loading={loading && !data.statements} />
+          <MetricCard label={t.totalExpenses} value={data.statements ? formatMinor(data.statements.incomeStatement.totalExpenseMinor, currency, decimalPlaces) : '—'} detail={t.incomeStatement} icon={ArrowDownRight} loading={loading && !data.statements} />
+          <MetricCard label={t.netIncome} value={data.statements ? formatMinor(data.statements.incomeStatement.netIncomeMinor, currency, decimalPlaces) : '—'} detail={t.revenueExpenseTrend} icon={Wallet} loading={loading && !data.statements} />
+          <MetricCard label={t.totalAssets} value={data.statements ? formatMinor(data.statements.balanceSheet.totalAssetsMinor, currency, decimalPlaces) : '—'} detail={data.statements ? (data.statements.balanceSheet.balanced ? t.balancedBadge : t.outOfBalanceBadge) : t.balanceSheet} icon={FileBarChart} loading={loading && !data.statements} />
         </div>
       </section>
 
+      <RevenueExpenseChart
+        months={trends}
+        currencyCode={currency === '—' ? 'SAR' : currency}
+        decimalPlaces={decimalPlaces}
+        year={trendYear}
+        onYearChange={setTrendYear}
+        loading={trendsLoading}
+      />
+
       <section aria-labelledby="work-queues-title" className="space-y-3">
         <div>
-          <h2 id="work-queues-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">Work queues</h2>
-          <p className="mt-0.5 text-xs text-slate-500">Journal lifecycle counts from the active company ledger.</p>
+          <h2 id="work-queues-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t.quickActions}</h2>
+          <p className="mt-0.5 text-xs text-slate-500">{t.journalRegister}</p>
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <MetricCard label="All journals" value={data.journalTotal === null ? '—' : data.journalTotal.toLocaleString()} detail="Journal register" icon={BookOpen} loading={loading && data.journalTotal === null} href="/ledger?tab=journals" />
-          <MetricCard label="Drafts" value={data.draftCount === null ? '—' : data.draftCount.toLocaleString()} detail="Awaiting submission" icon={ClipboardCheck} loading={loading && data.draftCount === null} href="/ledger?tab=journals&status=DRAFT" />
-          <MetricCard label="Awaiting approval" value={data.reviewCount === null ? '—' : data.reviewCount.toLocaleString()} detail="Submitted journals" icon={Activity} loading={loading && data.reviewCount === null} href="/ledger?tab=journals&status=SUBMITTED" />
-          <MetricCard label="Approved" value={data.approvedCount === null ? '—' : data.approvedCount.toLocaleString()} detail="Ready for posting" icon={ClipboardCheck} loading={loading && data.approvedCount === null} href="/ledger?tab=journals&status=APPROVED" />
+          <MetricCard label={t.journals} value={data.journalTotal === null ? '—' : data.journalTotal.toLocaleString()} detail={t.journalRegister} icon={BookOpen} loading={loading && data.journalTotal === null} href="/ledger?tab=journals" />
+          <MetricCard label={t.draft} value={data.draftCount === null ? '—' : data.draftCount.toLocaleString()} detail={t.submitForApproval} icon={ClipboardCheck} loading={loading && data.draftCount === null} href="/ledger?tab=journals&status=DRAFT" />
+          <MetricCard label={t.pendingReview} value={data.reviewCount === null ? '—' : data.reviewCount.toLocaleString()} detail={t.submitted} icon={Activity} loading={loading && data.reviewCount === null} href="/ledger?tab=journals&status=SUBMITTED" />
+          <MetricCard label={t.approved} value={data.approvedCount === null ? '—' : data.approvedCount.toLocaleString()} detail={t.post} icon={ClipboardCheck} loading={loading && data.approvedCount === null} href="/ledger?tab=journals&status=APPROVED" />
         </div>
       </section>
 

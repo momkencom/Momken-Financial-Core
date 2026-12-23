@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@nestjs/swagger": "^11.2.6",
+    "recharts": "^3.11.3",
     "swagger-ui-express": "^5.0.1"
   }
 }

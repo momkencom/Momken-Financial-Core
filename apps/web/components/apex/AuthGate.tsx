@@ -575,7 +575,7 @@ function SignInCard({
               tab === 'login' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
             }`}
           >
-            Sign In
+            {lang === 'ar' ? 'تسجيل الدخول' : 'Sign In'}
           </button>
           <button
             type="button"
@@ -584,7 +584,7 @@ function SignInCard({
               tab === 'activate' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
             }`}
           >
-            Activate
+            {lang === 'ar' ? 'تفعيل' : 'Activate'}
           </button>
           <button
             type="button"
@@ -593,7 +593,7 @@ function SignInCard({
               tab === 'reset' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
             }`}
           >
-            Reset
+            {lang === 'ar' ? 'إعادة تعيين' : 'Reset'}
           </button>
         </div>
       </div>
@@ -614,7 +614,9 @@ function SignInCard({
         {tab === 'login' ? (
           <form onSubmit={handleLogin} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="login-company" className="text-xs font-semibold">Company</Label>
+              <Label htmlFor="login-company" className="text-xs font-semibold">
+                {lang === 'ar' ? 'الشركة' : 'Company'}
+              </Label>
               <select
                 id="login-company"
                 value={companyId}
@@ -631,7 +633,9 @@ function SignInCard({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="login-username" className="text-xs font-semibold">Username</Label>
+              <Label htmlFor="login-username" className="text-xs font-semibold">
+                {lang === 'ar' ? 'اسم المستخدم' : 'Username'}
+              </Label>
               <Input
                 id="login-username"
                 value={username}
@@ -644,7 +648,9 @@ function SignInCard({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="login-password" className="text-xs font-semibold">Password</Label>
+              <Label htmlFor="login-password" className="text-xs font-semibold">
+                {lang === 'ar' ? 'كلمة المرور' : 'Password'}
+              </Label>
               <Input
                 id="login-password"
                 type="password"
@@ -663,12 +669,20 @@ function SignInCard({
                 className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1.5"
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                {showMfa ? 'Hide MFA / recovery code' : 'Use authenticator or recovery code'}
+                {showMfa
+                  ? lang === 'ar'
+                    ? 'إخفاء رمز المصادقة / الاسترداد'
+                    : 'Hide MFA / recovery code'
+                  : lang === 'ar'
+                  ? 'استخدام تطبيق المصادقة أو رمز الاسترداد'
+                  : 'Use authenticator or recovery code'}
               </button>
               {showMfa && (
                 <div className="mt-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
                   <div className="space-y-1">
-                    <Label htmlFor="login-totp" className="text-xs">6-digit Authenticator Code</Label>
+                    <Label htmlFor="login-totp" className="text-xs">
+                      {lang === 'ar' ? 'رمز المصادقة المكوّن من 6 أرقام' : '6-digit Authenticator Code'}
+                    </Label>
                     <Input
                       id="login-totp"
                       inputMode="numeric"
@@ -683,7 +697,9 @@ function SignInCard({
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="login-recovery" className="text-xs">Or One-Time Recovery Code</Label>
+                    <Label htmlFor="login-recovery" className="text-xs">
+                      {lang === 'ar' ? 'أو رمز الاسترداد لمرة واحدة' : 'Or One-Time Recovery Code'}
+                    </Label>
                     <Input
                       id="login-recovery"
                       placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx"
@@ -705,28 +721,46 @@ function SignInCard({
               className="w-full h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-medium gap-2"
             >
               <Lock className="h-3.5 w-3.5" />
-              {submitting ? 'Signing in…' : 'Sign In'}
+              {submitting
+                ? lang === 'ar'
+                  ? 'جارٍ تسجيل الدخول…'
+                  : 'Signing in…'
+                : lang === 'ar'
+                ? 'تسجيل الدخول'
+                : 'Sign In'}
             </Button>
           </form>
         ) : (
           <form onSubmit={(e) => void handleTokenSubmit(e, tab)} className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="account-token" className="text-xs font-semibold">
-                {tab === 'activate' ? 'Invitation Token' : 'Password Reset Token'}
+                {tab === 'activate'
+                  ? lang === 'ar'
+                    ? 'رمز الدعوة'
+                    : 'Invitation Token'
+                  : lang === 'ar'
+                  ? 'رمز إعادة تعيين كلمة المرور'
+                  : 'Password Reset Token'}
               </Label>
               <Input
                 id="account-token"
                 value={accountToken}
                 onChange={(e) => setAccountToken(e.target.value)}
                 required
-                placeholder="Paste one-time token from administrator"
+                placeholder={
+                  lang === 'ar'
+                    ? 'الصق الرمز أحادي الاستخدام من المسؤول'
+                    : 'Paste one-time token from administrator'
+                }
                 className="h-9 text-xs font-mono"
               />
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="new-password" className="text-xs font-semibold">
-                New Password (12+ chars, upper/lower/digit)
+                {lang === 'ar'
+                  ? 'كلمة المرور الجديدة (12 حرفًا على الأقل، أحرف كبيرة/صغيرة/أرقام)'
+                  : 'New Password (12+ chars, upper/lower/digit)'}
               </Label>
               <Input
                 id="new-password"
@@ -742,7 +776,9 @@ function SignInCard({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="confirm-new-password" className="text-xs font-semibold">Confirm Password</Label>
+              <Label htmlFor="confirm-new-password" className="text-xs font-semibold">
+                {lang === 'ar' ? 'تأكيد كلمة المرور' : 'Confirm Password'}
+              </Label>
               <Input
                 id="confirm-new-password"
                 type="password"
@@ -763,9 +799,15 @@ function SignInCard({
             >
               <UserCheck className="h-3.5 w-3.5" />
               {submitting
-                ? 'Applying…'
+                ? lang === 'ar'
+                  ? 'جارٍ التطبيق…'
+                  : 'Applying…'
                 : tab === 'activate'
-                ? 'Activate Account'
+                ? lang === 'ar'
+                  ? 'تفعيل الحساب'
+                  : 'Activate Account'
+                : lang === 'ar'
+                ? 'إعادة تعيين كلمة المرور'
                 : 'Reset Password'}
             </Button>
           </form>

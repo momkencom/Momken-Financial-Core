@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ApexPageHeader } from '@/components/apex/ApexPageHeader';
 import { useAuth } from '@/components/apex/AuthProvider';
+import { useI18n } from '@/components/apex/I18nProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { apiFetch, apiMutate } from '@/lib/api';
@@ -59,6 +60,7 @@ const resources: {
 
 export default function OrganizationPage() {
   const { refreshAuth } = useAuth();
+  const { t } = useI18n();
   const [companies, setCompanies] = useState<Company[] | null>(null);
   const [legalEntities, setLegalEntities] = useState<OrgUnit[] | null>(null);
   const [branches, setBranches] = useState<OrgUnit[] | null>(null);
@@ -185,9 +187,9 @@ export default function OrganizationPage() {
   return (
     <main className="mx-auto w-full max-w-7xl space-y-6">
       <ApexPageHeader
-        breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Organization' }]}
-        title="Organization"
-        subtitle="Live company, legal entity, and operating branch records from the active installation."
+        breadcrumbs={[{ label: t.home, href: '/' }, { label: t.organization }]}
+        title={t.orgTitle}
+        subtitle={t.orgSubtitle}
         actions={
           <Button
             variant="outline"
@@ -197,7 +199,7 @@ export default function OrganizationPage() {
             className="gap-2 text-xs"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Refresh
+            {t.refresh}
           </Button>
         }
       />
