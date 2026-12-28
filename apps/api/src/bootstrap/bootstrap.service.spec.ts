@@ -45,7 +45,7 @@ describe('BootstrapService (SQLite integration)', () => {
       'purchasing.vendors.manage',
     ]));
     expect(admin[0].normalized_username).toBe('ADMIN');
-    expect(admin[0].password_hash).toMatch(/^scrypt\\$/);
+    expect(admin[0].password_hash).toMatch(/^scrypt\$/);
     expect(admin[0].password_hash).not.toContain(input.password);
     expect(state[0].token_hash).toHaveLength(64);
     expect(state[0].consumed_at).toBeTruthy();
