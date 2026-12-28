@@ -155,3 +155,39 @@ export const installationLicenses = pgTable('installation_licenses', {
   index('installation_licenses_install_active_idx').on(t.installationId, t.isActive, t.createdAt),
 ]);
 
+
+export const customers = pgTable('customers', {
+  id: id(),
+  installationId: uuid('installation_id').notNull(),
+  companyId: uuid('company_id').notNull(),
+  code: varchar('code', { length: 40 }).notNull(),
+  name: varchar('name', { length: 200 }).notNull(),
+  email: varchar('email', { length: 254 }),
+  phone: varchar('phone', { length: 40 }),
+  taxNumber: varchar('tax_number', { length: 80 }),
+  address: varchar('address', { length: 500 }),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: created(),
+}, (t) => [
+  uniqueIndex('customers_company_code_uq').on(t.installationId, t.companyId, t.code),
+  uniqueIndex('customers_scope_id_uq').on(t.installationId, t.companyId, t.id),
+  index('customers_company_name_idx').on(t.installationId, t.companyId, t.name),
+]);
+
+export const vendors = pgTable('vendors', {
+  id: id(),
+  installationId: uuid('installation_id').notNull(),
+  companyId: uuid('company_id').notNull(),
+  code: varchar('code', { length: 40 }).notNull(),
+  name: varchar('name', { length: 200 }).notNull(),
+  email: varchar('email', { length: 254 }),
+  phone: varchar('phone', { length: 40 }),
+  taxNumber: varchar('tax_number', { length: 80 }),
+  address: varchar('address', { length: 500 }),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: created(),
+}, (t) => [
+  uniqueIndex('vendors_company_code_uq').on(t.installationId, t.companyId, t.code),
+  uniqueIndex('vendors_scope_id_uq').on(t.installationId, t.companyId, t.id),
+  index('vendors_company_name_idx').on(t.installationId, t.companyId, t.name),
+]);
